@@ -1,0 +1,15 @@
+#include <jni.h>
+#include "PopPunkAudioEngine.h"
+static PopPunkAudioEngine g;
+extern "C" {
+JNIEXPORT jboolean JNICALL Java_com_poppunkdaw_audio_NativeBridge_startEngine(JNIEnv*, jobject) { return g.start(); }
+JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_stopEngine(JNIEnv*, jobject) { g.stop(); }
+JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_setPlaying(JNIEnv*, jobject, jboolean p) { g.setPlaying(p); }
+JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_setBpm(JNIEnv*, jobject, jfloat bpm) { g.setBpm(bpm); }
+JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_setMasterVolume(JNIEnv*, jobject, jfloat v) { g.setMasterVolume(v); }
+JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_setDrumVolume(JNIEnv*, jobject, jfloat v) { g.setDrumVolume(v); }
+JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_setGuitarVolume(JNIEnv*, jobject, jfloat v) { g.setGuitarVolume(v); }
+JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_setDrumStep(JNIEnv*, jobject, jint c, jint s, jboolean o) { g.setDrumStep(c, s, o); }
+JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_triggerPowerChord(JNIEnv*, jobject, jint m, jboolean pm) { g.triggerPowerChord(m, pm); }
+JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_releasePowerChord(JNIEnv*, jobject) { g.releasePowerChord(); }
+}

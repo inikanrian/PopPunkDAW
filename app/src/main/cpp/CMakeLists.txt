@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22.1)
+project("poppunkdaw")
+find_package(oboe REQUIRED CONFIG)
+add_library(poppunkdaw SHARED native-lib.cpp PopPunkAudioEngine.cpp)
+target_include_directories(poppunkdaw PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(poppunkdaw oboe::oboe android log)
