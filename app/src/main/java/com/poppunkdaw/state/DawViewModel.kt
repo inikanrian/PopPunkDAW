@@ -1,13 +1,18 @@
 package com.poppunkdaw.state
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.poppunkdaw.audio.NativeBridge
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.File
 
-enum class DawTab { TRACKS, PIANO_ROLL, DRUMS }
+enum class DawTab { TRACKS, PIANO_ROLL, DRUMS, FILES }
 
 val ROLL_NOTES = listOf(
     "B5" to 47, "A5" to 45, "G5" to 43, "F5" to 41,
@@ -15,12 +20,15 @@ val ROLL_NOTES = listOf(
 )
 
 data class RollCell(val midi: Int = 0, val palmMute: Boolean = false)
+data class SampleFileItem(val name: String, val path: String, val sizeKb: Long)
 
 class DawViewModel : ViewModel() {
     private val _tab = MutableStateFlow(DawTab.TRACKS)
     val tab = _tab.asStateFlow()
     private val _showFx = MutableStateFlow(false)
     val showFx = _showFx.asStateFlow()
+    private val _showSettings = MutableStateFlow(false)
+    val showSettings = _showSettings.asStateFlow()
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying = _isPlaying.asStateFlow()
     private val _bpm = MutableStateFlow(140f)
@@ -39,6 +47,32 @@ class DawViewModel : ViewModel() {
     val audioOk = _audioOk.asStateFlow()
     private val _sampleRate = MutableStateFlow(48000)
     val sampleRate = _sampleRate.asStateFlow()
+    private val _lowLatency = MutableStateFlow(false) // DEFAULT: Stable mode (Honeydew 0.5.6)
+    val lowLatency = _lowLatency.asStateFlow()
+
+    // Clip Copy / Paste / Delete bar selection
+    private val _selectedBar = MutableStateFlow(-1)
+    val selectedBar = _selectedBar.asStateFlow()
+    private val _copiedBar = MutableStateFlow<List<Boolean>?>(null)
+    val copiedBar = _copiedBar.asStateFlow()
+
+    // My Files sample library
+    private val _myFiles = MutableStateFlow<List<SampleFileItem>>(emptyList())
+    val myFiles = _myFiles.asStateFlow()
+    private val _assignedDrumNames = MutableStateFlow(listOf("Built-in", "Built-in", "Built-in", "Built-in"))
+    val assignedDrumNames = _assignedDrumNames.asStateFlow()
+    private val _fileStatus = MutableStateFlow("")
+    val fileStatus = _fileStatus.asStateFlow()
+
+    // Export WAV state
+    private val _isExporting = MutableStateFlow(false)
+    val isExporting = _isExporting.asStateFlow()
+    private val _exportProgress = MutableStateFlow(0)
+    val exportProgress = _exportProgress.asStateFlow()
+    private val _exportSampleRate = MutableStateFlow(48000)
+    val exportSampleRate = _exportSampleRate.asStateFlow()
+    private val _exportStatus = MutableStateFlow("")
+    val exportStatus = _exportStatus.asStateFlow()
 
     // Mixer
     private val _masterVol = MutableStateFlow(0.85f)
@@ -100,6 +134,9 @@ class DawViewModel : ViewModel() {
                     _curStep.value = NativeBridge.getCurrentStep()
                     _curBar.value = NativeBridge.getCurrentBar()
                 }
+                if (_isExporting.value) {
+                    _exportProgress.value = NativeBridge.getExportProgress()
+                }
                 if (tick % 15 == 0) {
                     val rt = Runtime.getRuntime()
                     _ramMb.value = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)
@@ -114,8 +151,99 @@ class DawViewModel : ViewModel() {
 
     fun setTab(t: DawTab) { _tab.value = t }
     fun toggleFx() { _showFx.value = !_showFx.value }
+    fun toggleSettings() { _showSettings.value = !_showSettings.value }
     fun togglePmDraw() { _pmDrawMode.value = !_pmDrawMode.value }
     fun togglePreview() { _previewOn.value = !_previewOn.value }
+
+    fun setLowLatency(on: Boolean) {
+        _lowLatency.value = on
+        NativeBridge.setLowLatencyMode(on)
+    }
+
+    fun setExportSampleRate(sr: Int) { _exportSampleRate.value = sr }
+
+    fun exportSongWav(context: Context) {
+        if (_isExporting.value) return
+        _isExporting.value = true
+        _exportProgress.value = 0
+        _exportStatus.value = "Rendering..."
+        val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "exports")
+        dir.mkdirs()
+        val outFile = File(dir, "PopPunkDAW_${System.currentTimeMillis() % 10000}.wav")
+        val sr = _exportSampleRate.value
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = NativeBridge.renderSongToWav(outFile.absolutePath, sr)
+            _isExporting.value = false
+            if (ok) {
+                _exportProgress.value = 100
+                _exportStatus.value = "Saved: exports/${outFile.name} (${outFile.length() / 1024} KB)"
+            } else {
+                _exportProgress.value = 0
+                _exportStatus.value = "Export dibatalkan / gagal."
+            }
+        }
+    }
+
+    fun cancelExport() {
+        NativeBridge.cancelExport()
+    }
+
+    // My Files sample library helpers
+    fun refreshMyFiles(context: Context) {
+        val dir = File(context.filesDir, "my_samples")
+        dir.mkdirs()
+        val list = dir.listFiles()
+            ?.filter { it.isFile && it.name.lowercase().endsWith(".wav") }
+            ?.sortedBy { it.name.lowercase() }
+            ?.map { SampleFileItem(it.name, it.absolutePath, (it.length() / 1024L).coerceAtLeast(1L)) }
+            ?: emptyList()
+        _myFiles.value = list
+    }
+
+    fun importWavUri(context: Context, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                var displayName = "sample_${System.currentTimeMillis() % 10000}.wav"
+                context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && c.moveToFirst()) displayName = c.getString(idx) ?: displayName
+                }
+                if (!displayName.lowercase().endsWith(".wav")) displayName += ".wav"
+                val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                val dir = File(context.filesDir, "my_samples")
+                dir.mkdirs()
+                val dst = File(dir, safeName)
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    dst.outputStream().use { output -> input.copyTo(output) }
+                }
+                refreshMyFiles(context)
+                _fileStatus.value = "Imported: $safeName"
+            } catch (e: Exception) {
+                _fileStatus.value = "Gagal import: ${e.message ?: "error"}"
+            }
+        }
+    }
+
+    fun assignSampleToDrum(ch: Int, item: SampleFileItem) {
+        val ok = NativeBridge.loadCustomDrumSample(ch, item.path)
+        if (ok) {
+            val copy = _assignedDrumNames.value.toMutableList()
+            copy[ch] = item.name.take(14)
+            _assignedDrumNames.value = copy
+            val label = listOf("Kick", "Snare", "Hat", "Crash").getOrElse(ch) { "Drum" }
+            _fileStatus.value = "$label ← ${item.name}"
+        } else {
+            _fileStatus.value = "Format WAV tidak didukung (pakai 16-bit PCM WAV)."
+        }
+    }
+
+    fun resetDrumSample(ch: Int) {
+        NativeBridge.clearCustomDrumSample(ch)
+        val copy = _assignedDrumNames.value.toMutableList()
+        copy[ch] = "Built-in"
+        _assignedDrumNames.value = copy
+        _fileStatus.value = "Reset ke suara bawaan."
+    }
 
     fun togglePlay() {
         val next = !_isPlaying.value
@@ -151,7 +279,41 @@ class DawViewModel : ViewModel() {
         val next = !copy[track][bar]
         copy[track][bar] = next
         _songBlocks.value = copy
+        _selectedBar.value = bar
         NativeBridge.setSongBlock(track, bar, next)
+    }
+
+    // Clip Copy / Paste / Delete / Clear bar menu
+    fun selectBar(bar: Int) { _selectedBar.value = if (_selectedBar.value == bar) -1 else bar }
+    fun closeBarMenu() { _selectedBar.value = -1 }
+
+    fun copySelectedBar() {
+        val b = _selectedBar.value
+        if (b < 0 || b >= 8) return
+        _copiedBar.value = List(4) { tr -> _songBlocks.value[tr][b] }
+    }
+
+    fun pasteToSelectedBar() {
+        val b = _selectedBar.value
+        val src = _copiedBar.value ?: return
+        if (b < 0 || b >= 8) return
+        val copy = _songBlocks.value.map { it.toMutableList() }.toMutableList()
+        for (tr in 0..3) {
+            copy[tr][b] = src[tr]
+            NativeBridge.setSongBlock(tr, b, src[tr])
+        }
+        _songBlocks.value = copy
+    }
+
+    fun clearSelectedBar() {
+        val b = _selectedBar.value
+        if (b < 0 || b >= 8) return
+        val copy = _songBlocks.value.map { it.toMutableList() }.toMutableList()
+        for (tr in 0..3) {
+            copy[tr][b] = false
+            NativeBridge.setSongBlock(tr, b, false)
+        }
+        _songBlocks.value = copy
     }
 
     fun toggleRollCell(step: Int, midi: Int) {

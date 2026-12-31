@@ -1,4 +1,6 @@
 package com.poppunkdaw.ui
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,224 +23,245 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.poppunkdaw.audio.NativeBridge
 import com.poppunkdaw.state.DawTab
 import com.poppunkdaw.state.DawViewModel
 import com.poppunkdaw.state.ROLL_NOTES
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+private val BgDark     = Color(0xFF1A1D21)
+private val PanelDark  = Color(0xFF23272D)
+private val PanelEdge  = Color(0xFF2E333B)
+private val RowBg      = Color(0xFF20242A)
+private val AccentCyan = Color(0xFF22D3EE)
+private val AccentPink = Color(0xFFE91E63)
+private val AccentLime = Color(0xFF84CC16)
+private val AccentAmb  = Color(0xFFF59E0B)
+private val AccentPurp = Color(0xFFC084FC)
+private val TextMain   = Color(0xFFF1F5F9)
+private val TextDim    = Color(0xFF94A3B8)
 
 @Composable
 fun DawScreen(vm: DawViewModel) {
+    val context = LocalContext.current
     val tab by vm.tab.collectAsState()
     val showFx by vm.showFx.collectAsState()
-    val isPlaying by vm.isPlaying.collectAsState()
+    val showSettings by vm.showSettings.collectAsState()
+    val playing by vm.isPlaying.collectAsState()
     val bpm by vm.bpm.collectAsState()
     val curStep by vm.curStep.collectAsState()
     val curBar by vm.curBar.collectAsState()
     val ramMb by vm.ramMb.collectAsState()
     val audioOk by vm.audioOk.collectAsState()
     val sr by vm.sampleRate.collectAsState()
-    val pmDraw by vm.pmDrawMode.collectAsState()
-    val preview by vm.previewOn.collectAsState()
+    val lowLatency by vm.lowLatency.collectAsState()
+    val previewOn by vm.previewOn.collectAsState()
     var showKeys by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize().background(Color(0xFF141418))) {
-        // Top Header
+    LaunchedEffect(Unit) { vm.refreshMyFiles(context) }
+
+    Column(modifier = Modifier.fillMaxSize().background(BgDark)) {
+        // 1. TOP TOOLBAR
         Row(
-            Modifier.fillMaxWidth().height(32.dp).background(Color(0xFF1D1D23)).padding(horizontal = 8.dp),
+            modifier = Modifier.fillMaxWidth().background(PanelDark).padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("PopPunkDAW", color = Color(0xFF00E5FF), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            TabPill("TIMELINE", tab == DawTab.TRACKS) { vm.setTab(DawTab.TRACKS) }
-            TabPill("PIANO ROLL", tab == DawTab.PIANO_ROLL) { vm.setTab(DawTab.PIANO_ROLL) }
-            TabPill("DRUMS", tab == DawTab.DRUMS) { vm.setTab(DawTab.DRUMS) }
-            Spacer(Modifier.weight(1f))
-            if (tab == DawTab.PIANO_ROLL) {
-                FilterChip(
-                    selected = pmDraw, onClick = { vm.togglePmDraw() },
-                    label = { Text(if (pmDraw) "Palm Mute" else "Open", fontSize = 9.sp) },
-                    modifier = Modifier.height(22.dp)
-                )
-                TextButton(onClick = { vm.clearRoll() }, contentPadding = PaddingValues(horizontal = 4.dp), modifier = Modifier.height(22.dp)) {
-                    Text("Clear", color = Color(0xFFFF6E6E), fontSize = 9.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("PopPunk", color = AccentCyan, fontWeight = FontWeight.Black, fontSize = 14.sp)
+                TopTabChip("TIMELINE", tab == DawTab.TRACKS, AccentPink) { vm.setTab(DawTab.TRACKS) }
+                TopTabChip("PIANO ROLL", tab == DawTab.PIANO_ROLL, AccentLime) { vm.setTab(DawTab.PIANO_ROLL) }
+                TopTabChip("DRUMS", tab == DawTab.DRUMS, AccentCyan) { vm.setTab(DawTab.DRUMS) }
+                TopTabChip("FILES", tab == DawTab.FILES, AccentAmb) { vm.refreshMyFiles(context); vm.setTab(DawTab.FILES) }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (audioOk) Color(0xFF4ADE80) else Color(0xFFEF4444)))
+                Text("${sr / 1000}kHz ${if (lowLatency) "LL" else "STB"}", color = TextDim, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text("B${curBar + 1}.${(curStep / 4) + 1}", color = TextMain, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(PanelEdge)
+                        .clickable { vm.toggleSettings() }.padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text("SET / EXP", color = AccentCyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }
             }
-            Box(Modifier.size(7.dp).clip(CircleShape).background(if (audioOk) Color(0xFF76FF03) else Color(0xFFFF1744)))
-            Text(if (audioOk) "${sr/1000}kHz" else "ERR", color = if (audioOk) Color(0xFF76FF03) else Color(0xFFFF5252), fontSize = 9.sp)
-            Text("B${curBar + 1}.${(curStep / 4) + 1}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
 
-        // Main Workspace + Right FX Rack (Honeydew layout)
-        Row(Modifier.weight(1f).fillMaxWidth()) {
-            Box(Modifier.weight(1f).fillMaxHeight()) {
+        // 2. MAIN WORKSPACE + RIGHT FX RACK
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                 when (tab) {
-                    DawTab.TRACKS -> TimelineView(vm, isPlaying, curBar, curStep)
-                    DawTab.PIANO_ROLL -> PianoRollView(vm, isPlaying, curBar, curStep)
-                    DawTab.DRUMS -> DrumsView(vm, isPlaying, curStep)
+                    DawTab.TRACKS     -> TimelinePanel(vm, curBar, curStep, playing)
+                    DawTab.PIANO_ROLL -> PianoRollPanel(vm, curBar, curStep, playing)
+                    DawTab.DRUMS      -> DrumsPanel(vm, curStep, playing)
+                    DawTab.FILES      -> MyFilesPanel(vm)
                 }
             }
             if (showFx) FxRackPanel(vm)
         }
 
-        // Optional Bottom Docked Power Chord Piano Keyboard (Honeydew style)
-        if (showKeys) {
-            Row(Modifier.fillMaxWidth().height(48.dp).background(Color(0xFF0E0E10)).padding(horizontal = 4.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                ROLL_NOTES.reversed().forEach { (label, midi) ->
-                    val isSharp = label.contains("#")
-                    Box(
-                        Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp))
-                            .background(if (isSharp) Color(0xFF202028) else Color(0xFFF0F0F2))
-                            .pointerInput(midi, pmDraw) {
-                                detectTapGestures(onPress = {
-                                    NativeBridge.triggerPowerChord(midi, pmDraw)
-                                    tryAwaitRelease()
-                                    NativeBridge.releasePowerChord()
-                                })
-                            },
-                        contentAlignment = Alignment.BottomCenter
-                    ) {
-                        Text(label, color = if (isSharp) Color(0xFFFF2A85) else Color.Black, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 3.dp))
-                    }
-                }
-            }
-        }
+        // 3. OPTIONAL DOCKED POWER CHORD KEYS (Honeydew style)
+        if (showKeys) DockedChordKeys()
 
-        // Bottom Transport Bar (FL Studio Mobile / Honeydew style)
+        // 4. BOTTOM TRANSPORT BAR
         Row(
-            Modifier.fillMaxWidth().height(38.dp).background(Color(0xFF19191F)).padding(horizontal = 8.dp),
+            modifier = Modifier.fillMaxWidth().background(PanelDark).padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            SmallBtn("FX", showFx, Color(0xFFD500F9)) { vm.toggleFx() }
-            SmallBtn("Keys", showKeys, Color(0xFFFF2A85)) { showKeys = !showKeys }
-            SmallBtn("Prev", preview, Color(0xFF00E5FF)) { vm.togglePreview() }
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { vm.rewind() }, modifier = Modifier.height(26.dp), contentPadding = PaddingValues(horizontal = 5.dp)) {
-                Text("|<", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                SmallBtn("FX", if (showFx) AccentPurp else PanelEdge, Color.White) { vm.toggleFx() }
+                SmallBtn("KEYS", if (showKeys) AccentLime else PanelEdge, if (showKeys) BgDark else TextMain) { showKeys = !showKeys }
+                SmallBtn("Prev", if (previewOn) AccentCyan else PanelEdge, if (previewOn) BgDark else TextMain) { vm.togglePreview() }
             }
-            Box(
-                Modifier.size(30.dp).clip(CircleShape)
-                    .background(if (isPlaying) Color(0xFFFF2A85) else Color(0xFFE8E8EA))
-                    .clickable { vm.togglePlay() },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(if (isPlaying) "■" else "▶", color = if (isPlaying) Color.White else Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-            TextButton(onClick = { vm.changeBpm(-5f) }, modifier = Modifier.height(26.dp), contentPadding = PaddingValues(horizontal = 3.dp)) { Text("-", color = Color.White, fontSize = 14.sp) }
-            Text("${bpm.toInt()} BPM", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            TextButton(onClick = { vm.changeBpm(5f) }, modifier = Modifier.height(26.dp), contentPadding = PaddingValues(horizontal = 3.dp)) { Text("+", color = Color.White, fontSize = 14.sp) }
-            Spacer(Modifier.weight(1f))
-            Box(
-                Modifier.height(22.dp).clip(RoundedCornerShape(11.dp)).background(Color(0xFF2B2B34))
-                    .clickable { vm.undo() }.padding(horizontal = 8.dp),
-                contentAlignment = Alignment.Center
-            ) { Text("Undo", color = Color.White, fontSize = 9.sp) }
-            Text("RAM ${ramMb}MB", color = Color(0xFF76FF03), fontSize = 9.sp)
-        }
-    }
-}
-
-@Composable
-private fun TimelineView(vm: DawViewModel, isPlaying: Boolean, curBar: Int, curStep: Int) {
-    val blocks by vm.songBlocks.collectAsState()
-    val solo by vm.soloTrack.collectAsState()
-    val dVol by vm.drumVol.collectAsState()
-    val gVol by vm.guitarVol.collectAsState()
-    val bVol by vm.bassVol.collectAsState()
-    val dPan by vm.drumPan.collectAsState()
-    val gPan by vm.guitarPan.collectAsState()
-    val bPan by vm.bassPan.collectAsState()
-
-    val sections = listOf("INTRO", "V1", "V2", "PRE", "CH1", "CH2", "BRK", "OUT")
-    val trackNames = listOf("Drums 4", "Guitar 5", "Bass 6", "Crash/Ride")
-    val trackColors = listOf(Color(0xFF00E5FF), Color(0xFFFF2A85), Color(0xFF76FF03), Color(0xFFFFB300))
-
-    Column(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth().height(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("TRACK / MIXER", color = Color.Gray, fontSize = 8.sp, modifier = Modifier.width(198.dp))
-            sections.forEachIndexed { b, label ->
-                val isCur = isPlaying && curBar == b
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                SmallBtn("|<", PanelEdge, TextMain) { vm.rewind() }
                 Box(
-                    Modifier.weight(1f).fillMaxHeight().padding(horizontal = 1.dp)
-                        .background(if (isCur) Color.White else Color(0xFF22222A)),
+                    modifier = Modifier.size(34.dp).clip(CircleShape)
+                        .background(if (playing) AccentPink else TextMain)
+                        .clickable { vm.togglePlay() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("${b + 1}:$label", color = if (isCur) Color.Black else Color.LightGray, fontSize = 7.sp, fontWeight = FontWeight.Bold)
+                    Text(if (playing) "■" else "▶", color = if (playing) Color.White else BgDark, fontWeight = FontWeight.Black, fontSize = 14.sp)
+                }
+                SmallBtn("-", PanelEdge, TextMain) { vm.changeBpm(-5f) }
+                Text("${bpm.toInt()} BPM", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                SmallBtn("+", PanelEdge, TextMain) { vm.changeBpm(5f) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                SmallBtn("Undo", PanelEdge, TextMain) { vm.undo() }
+                Text("RAM ${ramMb}MB", color = Color(0xFF4ADE80), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    if (showSettings) SettingsExportDialog(vm)
+}
+
+@Composable
+private fun TimelinePanel(vm: DawViewModel, curBar: Int, curStep: Int, playing: Boolean) {
+    val blocks by vm.songBlocks.collectAsState()
+    val solo by vm.soloTrack.collectAsState()
+    val drumV by vm.drumVol.collectAsState()
+    val gtrV by vm.guitarVol.collectAsState()
+    val bassV by vm.bassVol.collectAsState()
+    val drumP by vm.drumPan.collectAsState()
+    val gtrP by vm.guitarPan.collectAsState()
+    val bassP by vm.bassPan.collectAsState()
+    val selectedBar by vm.selectedBar.collectAsState()
+    val copiedBar by vm.copiedBar.collectAsState()
+
+    val names = listOf("Drums", "Guitar", "Bass", "Crash")
+    val colors = listOf(AccentCyan, AccentPink, AccentLime, AccentAmb)
+    val vols = listOf(drumV, gtrV, bassV, drumV)
+    val pans = listOf(drumP, gtrP, bassP, 0f)
+    val labels = listOf("1:INT", "2:V1", "3:V2", "4:PRE", "5:CH1", "6:CH2", "7:BRK", "8:OUT")
+
+    Column(modifier = Modifier.fillMaxSize().padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // Clip Copy / Paste / Delete / Clear Action Bar (FL Mobile / Honeydew style)
+        if (selectedBar >= 0) {
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp)).background(Color(0xFF2D333B)).padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("BAR ${selectedBar + 1}", color = AccentCyan, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                SmallBtn("Copy", PanelEdge, TextMain) { vm.copySelectedBar() }
+                SmallBtn("Paste", if (copiedBar != null) AccentLime else PanelEdge, if (copiedBar != null) BgDark else TextDim) { vm.pasteToSelectedBar() }
+                SmallBtn("Clear", Color(0xFF7F1D1D), Color.White) { vm.clearSelectedBar() }
+                Spacer(modifier = Modifier.weight(1f))
+                SmallBtn("✕", PanelEdge, TextMain) { vm.closeBarMenu() }
+            }
+        }
+
+        // Bar ruler header (tap a bar number to open Copy/Paste/Clear menu)
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Text("TRACK / MIXER", color = TextDim, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(175.dp))
+            for (b in 0..7) {
+                val active = playing && b == curBar
+                val sel = b == selectedBar
+                Box(
+                    modifier = Modifier.weight(1f).padding(horizontal = 1.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (sel) AccentAmb else if (active) AccentCyan else PanelEdge)
+                        .clickable { vm.selectBar(b) }
+                        .padding(vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(labels[b], color = if (active || sel) BgDark else TextDim, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
-        trackNames.forEachIndexed { tIdx, name ->
-            val color = trackColors[tIdx]
-            val isSolo = tIdx < 3 && solo == tIdx
-            val vol = when (tIdx) { 0 -> dVol; 1 -> gVol; 2 -> bVol; else -> dVol }
-            val pan = when (tIdx) { 0 -> dPan; 1 -> gPan; 2 -> bPan; else -> dPan }
-            val openTarget = when (tIdx) { 1, 2 -> DawTab.PIANO_ROLL; else -> DawTab.DRUMS }
 
-            Row(
-                Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(Color(0xFF1D1D24)).padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(Modifier.width(4.dp).fillMaxHeight(0.75f).background(color))
-                Spacer(Modifier.width(5.dp))
-                Column(Modifier.width(64.dp).clickable { vm.setTab(openTarget) }) {
-                    Text(name, color = color, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    if (tIdx < 3) {
-                        Text(if (isSolo) "SOLO" else "Solo", color = if (isSolo) Color(0xFFFFD740) else Color.Gray, fontSize = 8.sp,
-                            modifier = Modifier.clickable { vm.toggleSolo(tIdx) })
-                    } else {
-                        Text("Layer", color = Color.Gray, fontSize = 8.sp)
-                    }
-                }
-                if (tIdx < 3) {
-                    Column(Modifier.width(46.dp)) {
-                        Text("Pan", color = Color.Gray, fontSize = 7.sp)
-                        ThinSlider((pan + 1f) / 2f, color) { f ->
-                            val p = (f * 2f) - 1f
-                            when (tIdx) { 0 -> vm.setDrumPan(p); 1 -> vm.setGuitarPan(p); 2 -> vm.setBassPan(p) }
+        // Tracks + Blocks with moving vertical white playhead
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                for (tr in 0..3) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(5.dp)).background(RowBg),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(modifier = Modifier.width(3.dp).fillMaxHeight().background(colors[tr]))
+                        Column(modifier = Modifier.width(62.dp).padding(horizontal = 5.dp)) {
+                            Text(names[tr], color = colors[tr], fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                            if (tr < 3) {
+                                Text(
+                                    if (solo == tr) "SOLO" else "Solo",
+                                    color = if (solo == tr) AccentAmb else TextDim,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clickable { vm.toggleSolo(tr) }
+                                )
+                            } else {
+                                Text("Layer", color = TextDim, fontSize = 8.sp)
+                            }
                         }
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Column(Modifier.width(68.dp)) {
-                        Text("Vol ${(vol * 100).toInt()}%", color = Color.Gray, fontSize = 7.sp)
-                        ThinSlider(vol, color) { v ->
-                            when (tIdx) { 0 -> vm.setDrumVol(v); 1 -> vm.setGuitarVol(v); 2 -> vm.setBassVol(v) }
+                        if (tr < 3) {
+                            Column(modifier = Modifier.width(106.dp).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ThinFlBar("Pan", (pans[tr] + 1f) * 0.5f, colors[tr], true) {
+                                    val p = (it * 2f) - 1f
+                                    if (tr == 0) vm.setDrumPan(p) else if (tr == 1) vm.setGuitarPan(p) else vm.setBassPan(p)
+                                }
+                                ThinFlBar("Vol ${(vols[tr] * 100).toInt()}", vols[tr], colors[tr], false) {
+                                    if (tr == 0) vm.setDrumVol(it) else if (tr == 1) vm.setGuitarVol(it) else vm.setBassVol(it)
+                                }
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.width(106.dp))
                         }
-                    }
-                    Spacer(Modifier.width(3.dp))
-                } else {
-                    Spacer(Modifier.width(125.dp))
-                }
-                // 8 Pattern Blocks + thin vertical playhead line
-                Box(Modifier.weight(1f).fillMaxHeight().padding(vertical = 3.dp)) {
-                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        for (b in 0 until 8) {
-                            val on = blocks[tIdx][b]
-                            val isCur = isPlaying && curBar == b
-                            Box(
-                                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(3.dp))
-                                    .background(when {
-                                        on && isCur -> color.copy(alpha = 0.90f)
-                                        on -> color.copy(alpha = 0.42f)
-                                        isCur -> Color(0xFF333342)
-                                        else -> Color(0xFF131318)
-                                    })
-                                    .clickable { vm.toggleSongBlock(tIdx, b) },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (on) Text("|||", color = Color.White.copy(alpha = 0.55f), fontSize = 8.sp)
+
+                        Row(modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 2.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            for (bar in 0..7) {
+                                val on = blocks[tr][bar]
+                                val isCur = playing && bar == curBar
+                                Box(
+                                    modifier = Modifier.weight(1f).fillMaxHeight()
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (on) colors[tr].copy(alpha = if (isCur) 0.92f else 0.55f) else Color(0xFF15181C))
+                                        .clickable { vm.toggleSongBlock(tr, bar) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (on) Text("≡", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
+                                }
                             }
                         }
                     }
-                    if (isPlaying) {
-                        val frac = ((curBar * 16 + curStep).toFloat() / 128f).coerceIn(0f, 1f)
-                        Canvas(Modifier.fillMaxSize()) {
-                            val x = size.width * frac
-                            drawLine(Color.White, Offset(x, 0f), Offset(x, size.height), strokeWidth = 2f)
-                        }
-                    }
+                }
+            }
+
+            // Honeydew-style vertical white playhead sweeping across the 8 bars
+            if (playing) {
+                Canvas(modifier = Modifier.fillMaxSize().padding(start = 175.dp, end = 2.dp)) {
+                    val progress = ((curBar * 16) + curStep) / (8f * 16f)
+                    val x = size.width * progress.coerceIn(0f, 1f)
+                    drawLine(Color.White.copy(alpha = 0.85f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 2.5f)
                 }
             }
         }
@@ -246,53 +269,72 @@ private fun TimelineView(vm: DawViewModel, isPlaying: Boolean, curBar: Int, curS
 }
 
 @Composable
-private fun PianoRollView(vm: DawViewModel, isPlaying: Boolean, curBar: Int, curStep: Int) {
-    val roll by vm.roll.collectAsState()
-    val pmDraw by vm.pmDrawMode.collectAsState()
-    val playheadIdx = ((curBar % 4) * 8) + (curStep / 2)
-
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().height(16.dp).background(Color(0xFF222228))) {
-            Box(Modifier.width(44.dp).fillMaxHeight(), contentAlignment = Alignment.Center) { Text("CHORD", color = Color.Gray, fontSize = 7.sp) }
-            for (b in 0 until 4) {
-                Box(Modifier.weight(1f).fillMaxHeight().background(if (isPlaying && (curBar % 4) == b) Color(0xFF343448) else Color.Transparent), contentAlignment = Alignment.CenterStart) {
-                    Text(" Bar ${b + 1}", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+private fun ThinFlBar(label: String, value: Float, color: Color, bipolar: Boolean, onChange: (Float) -> Unit) {
+    Column {
+        Text(label, color = TextDim, fontSize = 8.sp, lineHeight = 8.sp)
+        Spacer(modifier = Modifier.height(2.dp))
+        Canvas(
+            modifier = Modifier.fillMaxWidth().height(12.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures { offset -> onChange((offset.x / size.width).coerceIn(0f, 1f)) }
                 }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        onChange((change.position.x / size.width).coerceIn(0f, 1f))
+                    }
+                }
+        ) {
+            val h = 3.dp.toPx()
+            val y = (size.height - h) / 2f
+            drawRect(Color(0xFF374151), Offset(0f, y), Size(size.width, h))
+            if (bipolar) {
+                val mid = size.width / 2f
+                val x = size.width * value
+                drawRect(color, Offset(minOf(mid, x), y), Size(kotlin.math.abs(x - mid), h))
+                drawCircle(Color.White, 4.dp.toPx(), Offset(x, size.height / 2f))
+            } else {
+                val w = size.width * value
+                drawRect(color, Offset(0f, y), Size(w, h))
+                drawCircle(Color.White, 4.dp.toPx(), Offset(w, size.height / 2f))
             }
         }
-        Column(Modifier.weight(1f).fillMaxWidth()) {
-            ROLL_NOTES.forEachIndexed { rowIdx, (label, midi) ->
-                val isSharp = label.contains("#")
-                Row(Modifier.weight(1f).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.width(44.dp).fillMaxHeight()
-                            .background(if (isSharp) Color(0xFF1A1A1E) else Color(0xFFEDEDED))
-                            .pointerInput(midi, pmDraw) {
-                                detectTapGestures(onPress = {
-                                    NativeBridge.triggerPowerChord(midi, pmDraw)
-                                    tryAwaitRelease()
-                                    NativeBridge.releasePowerChord()
-                                })
-                            },
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        Box(Modifier.width(4.dp).fillMaxHeight().background(Color(0xFFFF2A85)))
-                        Text("  $label", color = if (isSharp) Color.White else Color.Black, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun PianoRollPanel(vm: DawViewModel, curBar: Int, curStep: Int, playing: Boolean) {
+    val roll by vm.roll.collectAsState()
+    val pmMode by vm.pmDrawMode.collectAsState()
+    val activeIdx = ((curBar % 4) * 8) + (curStep / 2)
+
+    Column(modifier = Modifier.fillMaxSize().padding(6.dp)) {
+        Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Draw:", color = TextDim, fontSize = 10.sp)
+            SmallBtn("OPEN", if (!pmMode) AccentPink else PanelEdge, Color.White) { if (pmMode) vm.togglePmDraw() }
+            SmallBtn("PALM MUTE", if (pmMode) AccentAmb else PanelEdge, if (pmMode) BgDark else TextMain) { if (!pmMode) vm.togglePmDraw() }
+            Spacer(modifier = Modifier.weight(1f))
+            SmallBtn("Clear", PanelEdge, TextMain) { vm.clearRoll() }
+        }
+        Column(modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            ROLL_NOTES.forEach { (name, midi) ->
+                Row(modifier = Modifier.fillMaxWidth().height(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = Modifier.width(34.dp).fillMaxHeight().background(Color(0xFF2D333B)), contentAlignment = Alignment.Center) {
+                        Text(name, color = TextMain, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                     }
-                    Row(Modifier.weight(1f).fillMaxHeight()) {
+                    Row(modifier = Modifier.weight(1f).fillMaxHeight().padding(start = 2.dp), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
                         for (s in 0 until 32) {
                             val cell = roll[s]
-                            val hasNote = cell.midi == midi
-                            val isPh = isPlaying && playheadIdx == s
+                            val hit = cell.midi == midi
+                            val head = playing && s == activeIdx
                             val bg = when {
-                                isPh && hasNote -> Color.White
-                                hasNote && cell.palmMute -> Color(0xFFFF9800)
-                                hasNote -> Color(0xFFFF2A85)
-                                isPh -> Color(0xFF3C4654)
-                                (s / 8) % 2 == 0 -> if (rowIdx % 2 == 0) Color(0xFF1E1E22) else Color(0xFF232328)
-                                else -> if (rowIdx % 2 == 0) Color(0xFF26262C) else Color(0xFF2B2B32)
+                                hit && cell.palmMute -> AccentAmb
+                                hit -> AccentLime
+                                head -> Color(0xFF334155)
+                                (s / 8) % 2 == 0 -> Color(0xFF22262C)
+                                else -> Color(0xFF1A1D21)
                             }
-                            Box(Modifier.weight(1f).fillMaxHeight().padding(0.5.dp).background(bg).clickable { vm.toggleRollCell(s, midi) })
+                            Box(modifier = Modifier.weight(1f).fillMaxHeight().background(bg).clickable { vm.toggleRollCell(s, midi) })
                         }
                     }
                 }
@@ -302,133 +344,277 @@ private fun PianoRollView(vm: DawViewModel, isPlaying: Boolean, curBar: Int, cur
 }
 
 @Composable
-private fun DrumsView(vm: DawViewModel, isPlaying: Boolean, curStep: Int) {
+private fun DrumsPanel(vm: DawViewModel, curStep: Int, playing: Boolean) {
     val grid by vm.drumGrid.collectAsState()
     val preset by vm.drumPreset.collectAsState()
-    val names = listOf("KICK", "SNARE", "HAT", "CRASH")
-    val colors = listOf(Color(0xFF00E5FF), Color(0xFFFF4081), Color(0xFF76FF03), Color(0xFFFFB300))
-    val presets = listOf("Pop Punk", "D-Beat", "Half-Time")
+    val assigned by vm.assignedDrumNames.collectAsState()
+    val chNames = listOf("Kick", "Snare", "Hat", "Crash")
+    val chColors = listOf(AccentCyan, AccentPink, AccentAmb, AccentLime)
 
-    Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            presets.forEachIndexed { i, n ->
-                FilterChip(selected = preset == i, onClick = { vm.selectPreset(i) }, label = { Text(n, fontSize = 10.sp) }, modifier = Modifier.height(24.dp))
+            listOf("Pop Punk", "D-Beat", "Half-Time").forEachIndexed { idx, label ->
+                SmallBtn(label, if (preset == idx) AccentCyan else PanelEdge, if (preset == idx) BgDark else TextMain) { vm.selectPreset(idx) }
             }
         }
-        names.forEachIndexed { ch, label ->
-            Row(Modifier.weight(1f).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(label, color = colors[ch], fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(42.dp))
-                grid[ch].forEachIndexed { s, on ->
-                    val ph = isPlaying && curStep == s
-                    val bg = when {
-                        on && ph -> Color.White
-                        on -> colors[ch]
-                        ph -> Color(0xFF3E4A59)
-                        (s / 4) % 2 == 0 -> Color(0xFF1E1E24)
-                        else -> Color(0xFF282832)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (ch in 0..3) {
+                Row(modifier = Modifier.weight(1f).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.width(66.dp)) {
+                        Text(chNames[ch], color = chColors[ch], fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        Text(assigned[ch], color = TextDim, fontSize = 8.sp, maxLines = 1)
                     }
-                    Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(4.dp)).background(bg).clickable { vm.toggleDrumStep(ch, s) })
+                    Row(modifier = Modifier.weight(1f).fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        for (s in 0..15) {
+                            val on = grid[ch][s]
+                            val head = playing && s == curStep
+                            Box(
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(if (on) chColors[ch] else if (head) Color(0xFF475569) else PanelDark)
+                                    .clickable { vm.toggleDrumStep(ch, s) }
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-// Honeydew-style Right FX Rack with glowing Rotary Knobs!
+@Composable
+private fun MyFilesPanel(vm: DawViewModel) {
+    val context = LocalContext.current
+    val files by vm.myFiles.collectAsState()
+    val assigned by vm.assignedDrumNames.collectAsState()
+    val status by vm.fileStatus.collectAsState()
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importWavUri(context, uri)
+    }
+
+    Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                Text("MY FILES (.WAV SAMPLE BROWSER)", color = AccentAmb, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                if (status.isNotEmpty()) Text(status, color = AccentLime, fontSize = 9.sp)
+            }
+            SmallBtn("+ Import .WAV", AccentAmb, BgDark) {
+                picker.launch(arrayOf("audio/wav", "audio/x-wav", "audio/*"))
+            }
+        }
+
+        // Current Drum Slot Assignments
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf("Kick", "Snare", "Hat", "Crash").forEachIndexed { ch, label ->
+                Row(
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(4.dp)).background(PanelDark).padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(label, color = AccentCyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        Text(assigned[ch], color = TextDim, fontSize = 8.sp, maxLines = 1)
+                    }
+                    if (assigned[ch] != "Built-in") {
+                        Text("✕", color = AccentPink, fontSize = 10.sp, modifier = Modifier.clickable { vm.resetDrumSample(ch) })
+                    }
+                }
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (files.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+                    Text("Belum ada file .WAV. Tap '+ Import .WAV' untuk ambil sample drum dari HP kamu (16-bit PCM WAV).", color = TextDim, fontSize = 11.sp)
+                }
+            } else {
+                files.forEach { item ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp)).background(RowBg).padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(item.name, color = TextMain, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("${item.sizeKb} KB", color = TextDim, fontSize = 9.sp)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            SmallBtn("KICK", PanelEdge, AccentCyan) { vm.assignSampleToDrum(0, item) }
+                            SmallBtn("SNR", PanelEdge, AccentPink) { vm.assignSampleToDrum(1, item) }
+                            SmallBtn("HAT", PanelEdge, AccentAmb) { vm.assignSampleToDrum(2, item) }
+                            SmallBtn("CRSH", PanelEdge, AccentLime) { vm.assignSampleToDrum(3, item) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsExportDialog(vm: DawViewModel) {
+    val context = LocalContext.current
+    val lowLatency by vm.lowLatency.collectAsState()
+    val exportSr by vm.exportSampleRate.collectAsState()
+    val isExporting by vm.isExporting.collectAsState()
+    val progress by vm.exportProgress.collectAsState()
+    val exportStatus by vm.exportStatus.collectAsState()
+
+    Dialog(onDismissRequest = { vm.toggleSettings() }) {
+        Column(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(PanelDark).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("AUDIO SETTINGS & EXPORT", color = AccentCyan, fontWeight = FontWeight.Black, fontSize = 13.sp)
+                SmallBtn("✕", PanelEdge, TextMain) { vm.toggleSettings() }
+            }
+
+            // Honeydew 0.5.6 Sound Mode
+            Text("Android Sound Mode (Honeydew-style)", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SmallBtn("Stable (Default)", if (!lowLatency) AccentLime else PanelEdge, if (!lowLatency) BgDark else TextMain) { vm.setLowLatency(false) }
+                SmallBtn("Low Latency", if (lowLatency) AccentAmb else PanelEdge, if (lowLatency) BgDark else TextMain) { vm.setLowLatency(true) }
+            }
+            Text(
+                if (!lowLatency) "Mode normal Android: minim kresek, hemat CPU, aman buat rekam layar."
+                else "Mode latensi rendah: respon tuts lebih cepat, beban CPU lebih tinggi.",
+                color = TextDim, fontSize = 9.sp
+            )
+
+            HorizontalDivider(color = PanelEdge)
+
+            // Offline WAV Export
+            Text("Export Lagu ke WAV (Background Thread + 2s tail cutoff)", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SmallBtn("44.1 kHz", if (exportSr == 44100) AccentCyan else PanelEdge, if (exportSr == 44100) BgDark else TextMain) { vm.setExportSampleRate(44100) }
+                SmallBtn("48 kHz", if (exportSr == 48000) AccentCyan else PanelEdge, if (exportSr == 48000) BgDark else TextMain) { vm.setExportSampleRate(48000) }
+            }
+
+            if (isExporting) {
+                LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)), color = AccentLime, trackColor = PanelEdge)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Exporting... $progress%", color = AccentLime, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    SmallBtn("Cancel", Color(0xFF7F1D1D), Color.White) { vm.cancelExport() }
+                }
+            } else {
+                SmallBtn("EXPORT 8-BAR SONG (.WAV)", AccentPink, Color.White) { vm.exportSongWav(context) }
+            }
+            if (exportStatus.isNotEmpty()) Text(exportStatus, color = TextMain, fontSize = 9.sp)
+        }
+    }
+}
+
 @Composable
 private fun FxRackPanel(vm: DawViewModel) {
     val drive by vm.guitarDrive.collectAsState()
     val tone by vm.guitarTone.collectAsState()
     val rev by vm.reverbMix.collectAsState()
-    val gate by vm.gateOn.collectAsState()
-    val boost by vm.bassBoostOn.collectAsState()
-    val delay by vm.delayOn.collectAsState()
+    val gateOn by vm.gateOn.collectAsState()
+    val bassOn by vm.bassBoostOn.collectAsState()
+    val delayOn by vm.delayOn.collectAsState()
 
     Column(
-        Modifier.width(178.dp).fillMaxHeight().background(Color(0xFF1A1A22)).verticalScroll(rememberScrollState()).padding(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        modifier = Modifier.width(205.dp).fillMaxHeight().background(Color(0xFF1E2228)).padding(8.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Color(0xFF23232D)).padding(6.dp)) {
-            Text("Amp / Overdrive", color = Color(0xFFFF2A85), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RotaryKnob("Drive", (drive - 1f) / 15f, Color(0xFFFF2A85), "${"%.1f".format(drive)}") { vm.setGuitarDrive(1f + it * 15f) }
-                RotaryKnob("Tone", (tone - 0.1f) / 0.9f, Color(0xFFD500F9), "${(tone * 100).toInt()}%") { vm.setGuitarTone(0.1f + it * 0.9f) }
-            }
+        Text("FX RACK", color = AccentPurp, fontWeight = FontWeight.Black, fontSize = 11.sp)
+        Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(PanelDark).padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+            RotaryKnob("DRIVE", (drive - 1f) / 15f, AccentPink) { vm.setGuitarDrive(1f + it * 15f) }
+            RotaryKnob("TONE", tone, AccentCyan) { vm.setGuitarTone(it) }
+            RotaryKnob("MIX", rev / 0.6f, AccentPurp) { vm.setReverbMix(it * 0.6f) }
         }
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Color(0xFF23232D)).padding(6.dp)) {
-            Text("Reverb / Room", color = Color(0xFF00E5FF), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RotaryKnob("Mix", rev / 0.6f, Color(0xFF00E5FF), "${(rev * 100).toInt()}%") { vm.setReverbMix(it * 0.6f) }
-            }
-        }
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Color(0xFF23232D)).padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("+ Add Module", color = Color(0xFF76FF03), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-            FilterChip(selected = gate, onClick = { vm.toggleGate() }, label = { Text("Noise Gate", fontSize = 9.sp) }, modifier = Modifier.fillMaxWidth().height(24.dp))
-            FilterChip(selected = boost, onClick = { vm.toggleBassBoost() }, label = { Text("Bass Drive", fontSize = 9.sp) }, modifier = Modifier.fillMaxWidth().height(24.dp))
-            FilterChip(selected = delay, onClick = { vm.toggleDelay() }, label = { Text("Slap Delay", fontSize = 9.sp) }, modifier = Modifier.fillMaxWidth().height(24.dp))
-        }
+        Text("+ Add Module", color = TextDim, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        FxModuleChip("Noise Gate", gateOn, AccentCyan) { vm.toggleGate() }
+        FxModuleChip("Bass Drive", bassOn, AccentLime) { vm.toggleBassBoost() }
+        FxModuleChip("Slap Delay", delayOn, AccentAmb) { vm.toggleDelay() }
     }
 }
 
 @Composable
-private fun ThinSlider(value: Float, color: Color, onChange: (Float) -> Unit) {
-    val c = value.coerceIn(0f, 1f)
-    Box(
-        Modifier.fillMaxWidth().height(16.dp)
-            .pointerInput(Unit) { detectTapGestures { o -> onChange((o.x / size.width.toFloat()).coerceIn(0f, 1f)) } }
-            .pointerInput(Unit) { detectHorizontalDragGestures { ch, _ -> ch.consume(); onChange((ch.position.x / size.width.toFloat()).coerceIn(0f, 1f)) } },
-        contentAlignment = Alignment.CenterStart
-    ) {
-        Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF343440)))
-        Box(Modifier.fillMaxWidth(c).height(4.dp).clip(RoundedCornerShape(2.dp)).background(color))
-        Box(Modifier.fillMaxWidth(c), contentAlignment = Alignment.CenterEnd) {
-            Box(Modifier.size(10.dp).clip(CircleShape).background(color))
-        }
-    }
-}
-
-@Composable
-private fun RotaryKnob(label: String, value: Float, color: Color, text: String, onChange: (Float) -> Unit) {
-    val c = value.coerceIn(0f, 1f)
+private fun RotaryKnob(label: String, value: Float, color: Color, onChange: (Float) -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            Modifier.size(44.dp).pointerInput(c) {
-                detectVerticalDragGestures { ch, drag ->
-                    ch.consume()
-                    onChange((c - drag / 120f).coerceIn(0f, 1f))
+        Canvas(
+            modifier = Modifier.size(44.dp)
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures { change, drag ->
+                        change.consume()
+                        onChange((value - drag * 0.008f).coerceIn(0f, 1f))
+                    }
                 }
-            },
-            contentAlignment = Alignment.Center
         ) {
-            Canvas(Modifier.fillMaxSize().padding(3.dp)) {
-                val stroke = Stroke(width = 6f, cap = StrokeCap.Round)
-                drawArc(Color(0xFF3A3A48), startAngle = 135f, sweepAngle = 270f, useCenter = false, style = stroke, size = Size(size.width, size.height))
-                drawArc(color, startAngle = 135f, sweepAngle = 270f * c, useCenter = false, style = stroke, size = Size(size.width, size.height))
-            }
-            Text(text, color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+            val stroke = 4.dp.toPx()
+            val inset = stroke
+            drawArc(Color(0xFF334155), 135f, 270f, false, Offset(inset, inset), Size(size.width - inset * 2, size.height - inset * 2), style = Stroke(stroke, cap = StrokeCap.Round))
+            drawArc(color, 135f, 270f * value, false, Offset(inset, inset), Size(size.width - inset * 2, size.height - inset * 2), style = Stroke(stroke, cap = StrokeCap.Round))
+            val angleRad = ((135f + 270f * value) * PI / 180.0)
+            val r = size.width * 0.28f
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            drawLine(Color.White, Offset(cx, cy), Offset(cx + cos(angleRad).toFloat() * r, cy + sin(angleRad).toFloat() * r), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
         }
-        Text(label, color = Color.LightGray, fontSize = 8.sp)
+        Text("${(value * 100).toInt()}%", color = TextMain, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = TextDim, fontSize = 8.sp)
     }
 }
 
 @Composable
-private fun TabPill(text: String, active: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier.height(22.dp).clip(RoundedCornerShape(5.dp))
-            .background(if (active) Color(0xFFFF2A85) else Color(0xFF2A2A32))
-            .clickable { onClick() }.padding(horizontal = 8.dp),
-        contentAlignment = Alignment.Center
-    ) { Text(text, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold) }
+private fun DockedChordKeys() {
+    Row(modifier = Modifier.fillMaxWidth().height(46.dp).background(Color(0xFF0F1115)).padding(horizontal = 4.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        ROLL_NOTES.reversed().forEach { (name, midi) ->
+            val sharp = name.contains("#")
+            Box(
+                modifier = Modifier.weight(1f).fillMaxHeight()
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(if (sharp) Color(0xFF1F2937) else Color(0xFFE5E7EB))
+                    .pointerInput(midi) {
+                        detectTapGestures(onPress = {
+                            NativeBridge.triggerPowerChord(midi, false)
+                            tryAwaitRelease()
+                            NativeBridge.releasePowerChord()
+                        })
+                    },
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Text(name, color = if (sharp) Color.White else Color(0xFF111827), fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 3.dp))
+            }
+        }
+    }
 }
 
 @Composable
-private fun SmallBtn(text: String, active: Boolean, activeColor: Color, onClick: () -> Unit) {
+private fun FxModuleChip(name: String, on: Boolean, color: Color, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp))
+            .background(if (on) color.copy(alpha = 0.25f) else PanelDark)
+            .clickable { onClick() }.padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(name, color = if (on) color else TextMain, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Text(if (on) "ON" else "OFF", color = if (on) color else TextDim, fontSize = 9.sp, fontWeight = FontWeight.Black)
+    }
+}
+
+@Composable
+private fun TopTabChip(label: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
     Box(
-        Modifier.height(24.dp).clip(RoundedCornerShape(5.dp))
-            .background(if (active) activeColor else Color(0xFF2A2A32))
-            .clickable { onClick() }.padding(horizontal = 8.dp),
+        modifier = Modifier.clip(RoundedCornerShape(4.dp))
+            .background(if (selected) accent else PanelEdge)
+            .clickable { onClick() }.padding(horizontal = 8.dp, vertical = 4.dp)
+    ) {
+        Text(label, color = if (selected) BgDark else TextMain, fontWeight = FontWeight.Bold, fontSize = 9.sp)
+    }
+}
+
+@Composable
+private fun SmallBtn(label: String, bg: Color, fg: Color, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(bg)
+            .clickable { onClick() }.padding(horizontal = 8.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
-    ) { Text(text, color = if (active) Color.Black else Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold) }
+    ) {
+        Text(label, color = fg, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+    }
 }

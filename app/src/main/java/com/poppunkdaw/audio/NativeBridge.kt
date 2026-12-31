@@ -8,6 +8,8 @@ object NativeBridge {
     external fun setPlaying(playing: Boolean)
     external fun rewind()
     external fun setBpm(bpm: Float)
+    external fun setLowLatencyMode(on: Boolean)
+    external fun isLowLatencyMode(): Boolean
     external fun setMasterVolume(volume: Float)
     external fun setDrumVolume(volume: Float)
     external fun setGuitarVolume(volume: Float)
@@ -24,10 +26,15 @@ object NativeBridge {
     external fun setDelayOn(on: Boolean)
     external fun setDrumStep(channel: Int, step: Int, enabled: Boolean)
     external fun setDrumPreset(id: Int)
+    external fun loadCustomDrumSample(channel: Int, path: String): Boolean
+    external fun clearCustomDrumSample(channel: Int)
     external fun setSongBlock(track: Int, bar: Int, enabled: Boolean)
     external fun setRollStep(step: Int, midiNote: Int, palmMute: Boolean)
     external fun triggerPowerChord(midiNote: Int, palmMute: Boolean)
     external fun releasePowerChord()
+    external fun renderSongToWav(outPath: String, sampleRate: Int): Boolean
+    external fun getExportProgress(): Int
+    external fun cancelExport()
     external fun getCurrentStep(): Int
     external fun getCurrentBar(): Int
     external fun getSampleRate(): Int
