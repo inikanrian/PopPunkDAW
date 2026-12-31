@@ -10,6 +10,7 @@ import com.poppunkdaw.ui.DawScreen
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        NativeBridge.initAssets(assets)
         NativeBridge.startEngine()
         setContent {
             val vm: DawViewModel = viewModel()

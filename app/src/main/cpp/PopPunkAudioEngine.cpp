@@ -25,9 +25,22 @@ void PopPunkAudioEngine::setPlaying(bool p) {
 oboe::DataCallbackResult PopPunkAudioEngine::onAudioReady(oboe::AudioStream*, void* data, int32_t frames) {
     auto* out = static_cast<float*>(data);
     bool p = playing_.load();
+    bool autoC = autoChords_.load();
+    bool pm = autoPalmMute_.load();
     float mV = masterVol_.load(), dV = drumVol_.load(), gV = guitarVol_.load();
     for (int32_t i = 0; i < frames; ++i) {
-        float d = p ? (drums_.nextSample() * dV) : 0.f;
+        float d = 0.f;
+        if (p) {
+            bool newStep = drums_.advance(d);
+            d *= dV;
+            if (newStep && autoC) {
+                int s = drums_.getCurrentStep();
+                if (s % 2 == 0) {
+                    int midi = chords_[drums_.getCurrentBar()].load();
+                    if (midi > 0) guitar_.noteOn(midi, pm && (s != 0));
+                }
+            }
+        }
         float g = guitar_.nextSample() * gV;
         float mix = std::tanh((d + g) * mV);
         out[i * 2] = mix; out[i * 2 + 1] = mix;
