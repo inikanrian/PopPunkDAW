@@ -13,11 +13,26 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 enum class DawTab { TRACKS, PIANO_ROLL, DRUMS, FILES }
+enum class StrumStyle(val label: String) {
+    POP_PUNK("8th Punk"),
+    FAST_CHUG("PM Chug"),
+    POWER_HOLD("Hold")
+}
 
 val ROLL_NOTES = listOf(
     "B5" to 47, "A5" to 45, "G5" to 43, "F5" to 41,
     "E5" to 40, "D5" to 50, "C#5" to 49, "C5" to 48
 )
+
+val CHORD_PRESETS = listOf(
+    "Pop Punk" to listOf(48, 43, 45, 41),   // C5 G5 A5 F5
+    "Blink"    to listOf(50, 45, 47, 43),   // D5 A5 B5 G5
+    "GreenDay" to listOf(43, 50, 40, 48),   // G5 D5 E5 C5
+    "Sad Emo"  to listOf(45, 41, 48, 43),   // A5 F5 C5 G5
+    "Chug"     to listOf(48, 48, 43, 41)    // C5 C5 G5 F5
+)
+
+fun midiToChordName(midi: Int): String = ROLL_NOTES.firstOrNull { it.second == midi }?.first ?: "-"
 
 data class RollCell(val midi: Int = 0, val palmMute: Boolean = false)
 data class SampleFileItem(val name: String, val path: String, val sizeKb: Long)
@@ -47,8 +62,16 @@ class DawViewModel : ViewModel() {
     val audioOk = _audioOk.asStateFlow()
     private val _sampleRate = MutableStateFlow(48000)
     val sampleRate = _sampleRate.asStateFlow()
-    private val _lowLatency = MutableStateFlow(false) // DEFAULT: Stable mode (Honeydew 0.5.6)
+    private val _lowLatency = MutableStateFlow(false)
     val lowLatency = _lowLatency.asStateFlow()
+
+    // Easy Pop-Punk Chord Builder
+    private val _barChords = MutableStateFlow(listOf(48, 43, 45, 41))
+    val barChords = _barChords.asStateFlow()
+    private val _strumStyle = MutableStateFlow(StrumStyle.POP_PUNK)
+    val strumStyle = _strumStyle.asStateFlow()
+    private val _activeChordPreset = MutableStateFlow(0)
+    val activeChordPreset = _activeChordPreset.asStateFlow()
 
     // Clip Copy / Paste / Delete bar selection
     private val _selectedBar = MutableStateFlow(-1)
@@ -79,9 +102,9 @@ class DawViewModel : ViewModel() {
     val masterVol = _masterVol.asStateFlow()
     private val _drumVol = MutableStateFlow(0.82f)
     val drumVol = _drumVol.asStateFlow()
-    private val _guitarVol = MutableStateFlow(0.78f)
+    private val _guitarVol = MutableStateFlow(0.80f)
     val guitarVol = _guitarVol.asStateFlow()
-    private val _bassVol = MutableStateFlow(0.75f)
+    private val _bassVol = MutableStateFlow(0.78f)
     val bassVol = _bassVol.asStateFlow()
     private val _drumPan = MutableStateFlow(0f)
     val drumPan = _drumPan.asStateFlow()
@@ -93,20 +116,19 @@ class DawViewModel : ViewModel() {
     val soloTrack = _soloTrack.asStateFlow()
 
     // FX Rack modules
-    private val _guitarDrive = MutableStateFlow(8.5f)
+    private val _guitarDrive = MutableStateFlow(9.5f)
     val guitarDrive = _guitarDrive.asStateFlow()
-    private val _guitarTone = MutableStateFlow(0.65f)
+    private val _guitarTone = MutableStateFlow(0.68f)
     val guitarTone = _guitarTone.asStateFlow()
-    private val _reverbMix = MutableStateFlow(0.18f)
+    private val _reverbMix = MutableStateFlow(0.16f)
     val reverbMix = _reverbMix.asStateFlow()
     private val _gateOn = MutableStateFlow(false)
     val gateOn = _gateOn.asStateFlow()
-    private val _bassBoostOn = MutableStateFlow(false)
+    private val _bassBoostOn = MutableStateFlow(true)
     val bassBoostOn = _bassBoostOn.asStateFlow()
     private val _delayOn = MutableStateFlow(false)
     val delayOn = _delayOn.asStateFlow()
 
-    // 8-Bar Song Arrangement Blocks (0=Drums, 1=Guitar, 2=Bass, 3=Crash)
     private val _songBlocks = MutableStateFlow(
         listOf(
             listOf(false, true, true, true, true, true, true, true),
@@ -117,12 +139,11 @@ class DawViewModel : ViewModel() {
     )
     val songBlocks = _songBlocks.asStateFlow()
 
-    // Drums & 32-step Piano Roll
     private val _drumPreset = MutableStateFlow(0)
     val drumPreset = _drumPreset.asStateFlow()
     private val _drumGrid = MutableStateFlow(presetGrid(0))
     val drumGrid = _drumGrid.asStateFlow()
-    private val _roll = MutableStateFlow(defaultRoll())
+    private val _roll = MutableStateFlow(buildRollFromChords(listOf(48, 43, 45, 41), StrumStyle.POP_PUNK))
     val roll = _roll.asStateFlow()
     private val undoStack = ArrayDeque<List<RollCell>>()
 
@@ -154,13 +175,54 @@ class DawViewModel : ViewModel() {
     fun toggleSettings() { _showSettings.value = !_showSettings.value }
     fun togglePmDraw() { _pmDrawMode.value = !_pmDrawMode.value }
     fun togglePreview() { _previewOn.value = !_previewOn.value }
+    fun setLowLatency(on: Boolean) { _lowLatency.value = on; NativeBridge.setLowLatencyMode(on) }
+    fun setExportSampleRate(sr: Int) { _exportSampleRate.value = sr }
 
-    fun setLowLatency(on: Boolean) {
-        _lowLatency.value = on
-        NativeBridge.setLowLatencyMode(on)
+    // 1-Tap Chord Progression & Strummer helpers
+    fun applyChordPreset(idx: Int) {
+        val safe = idx.coerceIn(0, CHORD_PRESETS.lastIndex)
+        _activeChordPreset.value = safe
+        val chords = CHORD_PRESETS[safe].second
+        _barChords.value = chords
+        applyRoll(buildRollFromChords(chords, _strumStyle.value))
+        if (_previewOn.value) NativeBridge.triggerPowerChord(chords[0], false)
     }
 
-    fun setExportSampleRate(sr: Int) { _exportSampleRate.value = sr }
+    fun setStrumStyle(style: StrumStyle) {
+        _strumStyle.value = style
+        applyRoll(buildRollFromChords(_barChords.value, style))
+    }
+
+    fun cycleBarChord(barIdx: Int) {
+        val safe = barIdx.coerceIn(0, 3)
+        val curr = _barChords.value.toMutableList()
+        val order = listOf(48, 49, 50, 40, 41, 43, 45, 47) // C5 C#5 D5 E5 F5 G5 A5 B5
+        val pos = order.indexOf(curr[safe])
+        val nextMidi = order[(pos + 1) % order.size]
+        curr[safe] = nextMidi
+        _barChords.value = curr
+        applyRoll(buildRollFromChords(curr, _strumStyle.value))
+        if (_previewOn.value) NativeBridge.triggerPowerChord(nextMidi, false)
+    }
+
+    private fun applyRoll(newRoll: List<RollCell>) {
+        undoStack.addLast(_roll.value.toList())
+        if (undoStack.size > 20) undoStack.removeFirst()
+        _roll.value = newRoll
+        newRoll.forEachIndexed { s, c -> NativeBridge.setRollStep(s, c.midi, c.palmMute) }
+    }
+
+    private fun buildRollFromChords(chords: List<Int>, style: StrumStyle): List<RollCell> {
+        return List(32) { s ->
+            val midi = chords.getOrElse(s / 8) { 48 }
+            val stepInBar = s % 8
+            when (style) {
+                StrumStyle.POP_PUNK   -> RollCell(midi, stepInBar != 0 && stepInBar != 4)
+                StrumStyle.FAST_CHUG  -> RollCell(midi, stepInBar != 0)
+                StrumStyle.POWER_HOLD -> RollCell(if (stepInBar == 0) midi else 0, false)
+            }
+        }
+    }
 
     fun exportSongWav(context: Context) {
         if (_isExporting.value) return
@@ -183,21 +245,16 @@ class DawViewModel : ViewModel() {
             }
         }
     }
+    fun cancelExport() { NativeBridge.cancelExport() }
 
-    fun cancelExport() {
-        NativeBridge.cancelExport()
-    }
-
-    // My Files sample library helpers
     fun refreshMyFiles(context: Context) {
         val dir = File(context.filesDir, "my_samples")
         dir.mkdirs()
-        val list = dir.listFiles()
+        _myFiles.value = dir.listFiles()
             ?.filter { it.isFile && it.name.lowercase().endsWith(".wav") }
             ?.sortedBy { it.name.lowercase() }
             ?.map { SampleFileItem(it.name, it.absolutePath, (it.length() / 1024L).coerceAtLeast(1L)) }
             ?: emptyList()
-        _myFiles.value = list
     }
 
     fun importWavUri(context: Context, uri: Uri) {
@@ -283,7 +340,6 @@ class DawViewModel : ViewModel() {
         NativeBridge.setSongBlock(track, bar, next)
     }
 
-    // Clip Copy / Paste / Delete / Clear bar menu
     fun selectBar(bar: Int) { _selectedBar.value = if (_selectedBar.value == bar) -1 else bar }
     fun closeBarMenu() { _selectedBar.value = -1 }
 
@@ -337,9 +393,7 @@ class DawViewModel : ViewModel() {
     }
 
     fun clearRoll() {
-        undoStack.addLast(_roll.value.toList())
-        _roll.value = List(32) { RollCell(0, false) }
-        for (s in 0 until 32) NativeBridge.setRollStep(s, 0, false)
+        applyRoll(List(32) { RollCell(0, false) })
     }
 
     fun selectPreset(id: Int) { _drumPreset.value = id; _drumGrid.value = presetGrid(id); NativeBridge.setDrumPreset(id) }
@@ -349,11 +403,6 @@ class DawViewModel : ViewModel() {
         copy[ch][step] = next
         _drumGrid.value = copy
         NativeBridge.setDrumStep(ch, step, next)
-    }
-
-    private fun defaultRoll(): List<RollCell> {
-        val prog = listOf(48, 43, 45, 41)
-        return List(32) { s -> RollCell(prog[s / 8], (s % 8) != 0 && (s % 8) != 4) }
     }
 
     private fun presetGrid(id: Int): List<List<Boolean>> = when (id) {

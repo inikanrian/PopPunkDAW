@@ -7,14 +7,14 @@
 #include <cstdint>
 #include "WavLoader.h"
 
-// Zero-allocation real-time safe hybrid Guitar + Bass engine
+// Real-time safe STEREO double-tracked Pop-Punk Guitar + Picked Bass engine
+// Zero heap allocations inside the Oboe audio callback.
 class PowerChordSynth {
 public:
     static constexpr int kNotes = 8; // C5 C#5 D5 E5 F5 G5 A5 B5
 
     void setSampleRate(float sr) {
         sampleRate_ = sr > 0.f ? sr : 48000.f;
-        for (auto& s : strings_) s.init(sampleRate_);
     }
 
     void loadSamples(AAssetManager* mgr) {
@@ -31,6 +31,7 @@ public:
 
     void noteOn(int midiNote, bool palmMute) {
         if (midiNote <= 0) { noteOff(); return; }
+        midiNote_.store(midiNote);
         palmMute_.store(palmMute);
         active_.store(true);
 
@@ -43,12 +44,13 @@ public:
         }
         useWav_.store(false);
 
-        float fRoot = 440.0f * std::pow(2.0f, (midiNote - 69) / 12.0f);
-        float damp = palmMute ? 0.960f : 0.9965f;
-        strings_[0].pluck(fRoot, damp, palmMute ? 0.65f : 0.95f);
-        strings_[1].pluck(fRoot * 1.4983f, damp, palmMute ? 0.55f : 0.80f);
-        strings_[2].pluck(fRoot * 2.0f, damp, palmMute ? 0.40f : 0.65f);
+        // Retrigger envelopes cleanly with realistic pick attack
         env_.store(1.0f);
+        pickEnv_ = 1.0f;
+        thumpEnv_ = palmMute ? 1.0f : 0.45f;
+        // Slight stereo micro-offset for natural double-tracked guitar width
+        rDelaySamples_ = static_cast<int>(sampleRate_ * 0.006f);
+        pickDelay_ = 0;
     }
 
     void bassNoteOn(int midiNote) {
@@ -56,6 +58,7 @@ public:
         float fRoot = 440.0f * std::pow(2.0f, (midiNote - 69) / 12.0f);
         bassFreq_.store(fRoot * 0.5f);
         bassEnv_.store(1.0f);
+        bassPickEnv_ = 1.0f;
     }
 
     void noteOff() { active_.store(false); }
@@ -64,112 +67,186 @@ public:
     void setGateOn(bool on) { gateOn_.store(on); }
     void setBassBoostOn(bool on) { bassBoostOn_.store(on); }
 
-    float nextGuitarSample() {
-        float gtr = 0.0f;
+    // Stereo double-tracked guitar output (wide L/R rock wall of sound)
+    void nextGuitarStereo(float& outL, float& outR) {
         if (useWav_.load()) {
             int idx = activeWavIdx_.load();
+            float s = 0.0f;
             if (idx >= 0 && idx < kNotes && samples_[idx].loaded()) {
                 size_t p = wavPos_.load();
                 if (p < samples_[idx].data.size()) {
                     wavPos_.store(p + 1);
-                    gtr = samples_[idx].data[p] * (palmMute_.load() ? 0.72f : 0.92f);
+                    s = samples_[idx].data[p] * (palmMute_.load() ? 0.72f : 0.92f);
                 }
             }
-        } else {
-            float raw = (strings_[0].tick() * 0.55f)
-                      + (strings_[1].tick() * 0.38f)
-                      + (strings_[2].tick() * 0.28f);
-
-            float tightened = 0.985f * (hpPrev_ + raw - rawPrev_);
-            rawPrev_ = raw;
-            hpPrev_ = tightened;
-
-            float drive = drive_.load();
-            float s1 = std::tanh(tightened * drive * 2.1f);
-            float asym = s1 + 0.14f * s1 * s1;
-            float s2 = std::tanh(asym * 2.0f);
-
-            bool pm = palmMute_.load();
-            float maxCut = 1800.0f + (tone_.load() * 2400.0f);
-            float cutoff = pm ? std::min(1300.0f, maxCut * 0.45f) : maxCut;
-            float a = std::min(0.90f, (6.283185f * cutoff) / sampleRate_);
-            lp1_ += a * (s2 - lp1_);
-            lp2_ += a * (lp1_ - lp2_);
-
-            float e = env_.load();
-            gtr = lp2_ * e * 0.70f;
-            env_.store(e * (pm ? 0.9991f : (active_.load() ? 0.99996f : 0.9992f)));
+            if (gateOn_.load() && std::fabs(s) < 0.015f) s = 0.0f;
+            outL = s;
+            outR = s;
+            return;
         }
 
-        if (gateOn_.load() && std::fabs(gtr) < 0.015f) return 0.0f;
-        return gtr;
+        float e = env_.load();
+        if (e < 0.0005f && pickEnv_ < 0.001f) {
+            outL = 0.0f;
+            outR = 0.0f;
+            return;
+        }
+
+        int midi = midiNote_.load();
+        float fRoot = 440.0f * std::pow(2.0f, (midi - 69) / 12.0f);
+        // Slightly detuned double-tracking (±7 cents)
+        float fL = fRoot * 0.9960f;
+        float fR = fRoot * 1.0040f;
+
+        // 3-string power chord: Root + Fifth (x1.4983) + Octave (x2.0)
+        // Left guitar
+        pL0_ = adv(pL0_, fL);
+        pL1_ = adv(pL1_, fL * 1.4983f);
+        pL2_ = adv(pL2_, fL * 2.0f);
+        float rawL = (blepSaw(pL0_, fL) * 0.50f)
+                   + (blepSaw(pL1_, fL * 1.4983f) * 0.34f)
+                   + (blepSaw(pL2_, fL * 2.0f) * 0.22f);
+
+        // Right guitar (slightly different phase/detune)
+        pR0_ = adv(pR0_, fR);
+        pR1_ = adv(pR1_, fR * 1.4983f);
+        pR2_ = adv(pR2_, fR * 2.0f);
+        float rawR = (blepSaw(pR0_, fR) * 0.50f)
+                   + (blepSaw(pR1_, fR * 1.4983f) * 0.34f)
+                   + (blepSaw(pR2_, fR * 2.0f) * 0.22f);
+
+        // Pick attack noise burst (short crisp plastic-on-string transient)
+        float pick = 0.0f;
+        if (pickEnv_ > 0.001f) {
+            pick = nextNoise() * pickEnv_ * 0.55f;
+            pickEnv_ *= 0.986f;
+        }
+
+        // Palm-mute low-end chug thump (~140 Hz body kick)
+        bool pm = palmMute_.load();
+        float thump = 0.0f;
+        if (thumpEnv_ > 0.001f) {
+            thumpPhase_ = adv(thumpPhase_, fRoot * 0.98f);
+            thump = std::sin(thumpPhase_ * 6.283185f) * thumpEnv_ * (pm ? 0.55f : 0.16f);
+            thumpEnv_ *= pm ? 0.9965f : 0.9940f;
+        }
+
+        float drive = drive_.load();
+        float tone = tone_.load();
+        float gL = processAmpCab(rawL + pick + thump, hpL_, prevL_, lp1L_, lp2L_, mpL_, drive, tone, pm);
+        float gR = processAmpCab(rawR + pick * 0.92f + thump, hpR_, prevR_, lp1R_, lp2R_, mpR_, drive * 1.03f, tone, pm);
+
+        // Gentle envelope shaping
+        float decay = pm ? 0.99885f : (active_.load() ? 0.99992f : 0.99925f);
+        env_.store(e * decay);
+
+        gL *= e * (pm ? 0.85f : 0.72f);
+        gR *= e * (pm ? 0.85f : 0.72f);
+
+        if (gateOn_.load()) {
+            if (std::fabs(gL) < 0.015f) gL = 0.0f;
+            if (std::fabs(gR) < 0.015f) gR = 0.0f;
+        }
+        outL = gL;
+        outR = gR;
     }
 
+    // Punchy picked pop-punk bass (cuts through phone speakers!)
     float nextBassSample() {
         float be = bassEnv_.load();
         if (be <= 0.001f) return 0.0f;
-        bassPhase_ += bassFreq_.load() / sampleRate_;
-        if (bassPhase_ >= 1.0f) bassPhase_ -= 1.0f;
-        float drive = bassBoostOn_.load() ? 3.2f : 2.0f;
-        float bass = std::tanh(std::sin(bassPhase_ * 6.283185f) * drive) * be * (bassBoostOn_.load() ? 0.52f : 0.36f);
-        bassEnv_.store(be * 0.99991f);
-        return bass;
+        float f = bassFreq_.load();
+        bassPhase_ = adv(bassPhase_, f);
+        float sine = std::sin(bassPhase_ * 6.283185f);
+        float grit = blepSaw(bassPhase_, f) * 0.38f;
+        float pick = 0.0f;
+        if (bassPickEnv_ > 0.001f) {
+            pick = nextNoise() * bassPickEnv_ * 0.14f;
+            bassPickEnv_ *= 0.985f;
+        }
+        float drive = bassBoostOn_.load() ? 2.8f : 1.9f;
+        float raw = std::tanh((sine * 0.78f + grit + pick) * drive);
+        float a = std::min(0.85f, (6.283185f * (bassBoostOn_.load() ? 1400.f : 950.f)) / sampleRate_);
+        bassLp_ += a * (raw - bassLp_);
+        bassEnv_.store(be * 0.99990f);
+        return bassLp_ * be * (bassBoostOn_.load() ? 0.56f : 0.42f);
     }
 
 private:
-    // Fixed-size buffer: ZERO heap allocations inside Oboe audio callback!
-    struct KarplusString {
-        std::array<float, 2048> buf{};
-        size_t len = 256;
-        size_t idx = 0;
-        float damping = 0.995f, prev = 0.f, sr = 48000.f;
-        uint32_t rng = 0x9E3779B9u;
-
-        void init(float sampleRate) {
-            sr = sampleRate;
-            buf.fill(0.f);
-            len = 256;
-            idx = 0;
-            prev = 0.f;
-        }
-        float nextNoise() {
-            rng = rng * 1664525u + 1013904223u;
-            return ((static_cast<float>(rng >> 8) / 16777216.0f) * 2.0f) - 1.0f;
-        }
-        void pluck(float freq, float damp, float gain) {
-            if (freq < 55.f) freq = 55.f;
-            len = std::clamp<size_t>(static_cast<size_t>(sr / freq), 16, 2048);
-            idx = 0;
-            prev = 0.f;
-            damping = damp;
-            for (size_t i = 0; i < len; ++i) {
-                float shape = 1.0f - (static_cast<float>(i) / static_cast<float>(len)) * 0.35f;
-                buf[i] = nextNoise() * gain * shape;
-            }
-        }
-        float tick() {
-            if (len < 2) return 0.f;
-            float curr = buf[idx];
-            size_t nextIdx = idx + 1;
-            if (nextIdx >= len) nextIdx = 0;
-            float out = 0.5f * (curr + buf[nextIdx]) * damping;
-            float filtered = out * 0.85f + prev * 0.15f;
-            prev = filtered;
-            buf[idx] = filtered;
-            idx = nextIdx;
-            return curr;
-        }
-    };
-
     float sampleRate_ = 48000.f;
-    std::array<KarplusString, 3> strings_{};
     std::array<WavSample, kNotes> samples_{};
-    float hpPrev_ = 0.f, rawPrev_ = 0.f, lp1_ = 0.f, lp2_ = 0.f, bassPhase_ = 0.f;
+
+    // Stereo oscillator phases
+    float pL0_ = 0.f, pL1_ = 0.f, pL2_ = 0.f;
+    float pR0_ = 0.17f, pR1_ = 0.31f, pR2_ = 0.43f;
+    float thumpPhase_ = 0.f, bassPhase_ = 0.f;
+    float pickEnv_ = 0.f, thumpEnv_ = 0.f, bassPickEnv_ = 0.f;
+    int rDelaySamples_ = 280, pickDelay_ = 0;
+
+    // Amp/Cab filter states (L & R)
+    float hpL_ = 0.f, prevL_ = 0.f, lp1L_ = 0.f, lp2L_ = 0.f, mpL_ = 0.f;
+    float hpR_ = 0.f, prevR_ = 0.f, lp1R_ = 0.f, lp2R_ = 0.f, mpR_ = 0.f;
+    float bassLp_ = 0.f;
+
+    uint32_t rng_ = 0x9E3779B9u;
+
+    std::atomic<int> midiNote_{48};
     std::atomic<bool> palmMute_{false}, active_{false}, useWav_{false};
     std::atomic<bool> gateOn_{false}, bassBoostOn_{false};
     std::atomic<int> activeWavIdx_{-1};
     std::atomic<size_t> wavPos_{0};
     std::atomic<float> env_{0.f}, bassEnv_{0.f}, bassFreq_{82.41f}, drive_{8.5f}, tone_{0.65f};
+
+    float adv(float p, float f) const {
+        p += f / sampleRate_;
+        if (p >= 1.0f) p -= 1.0f;
+        return p;
+    }
+
+    // Smooth sawtooth (PolyBLEP anti-aliasing reduces harsh digital buzz)
+    float blepSaw(float t, float freq) const {
+        float dt = freq / sampleRate_;
+        float y = (2.0f * t) - 1.0f;
+        if (t < dt) {
+            float x = t / dt;
+            y -= (x + x - x * x - 1.0f);
+        } else if (t > 1.0f - dt) {
+            float x = (t - 1.0f) / dt;
+            y -= (x * x + x + x + 1.0f);
+        }
+        return y;
+    }
+
+    float nextNoise() {
+        rng_ = rng_ * 1664525u + 1013904223u;
+        return ((static_cast<float>(rng_ >> 8) / 16777216.0f) * 2.0f) - 1.0f;
+    }
+
+    float processAmpCab(float in, float& hp, float& prev, float& lp1, float& lp2, float& mp,
+                        float drive, float tone, bool pm) const {
+        // 1. Tight input high-pass (~110 Hz) so distortion stays punchy, not muddy
+        float tight = 0.986f * (hp + in - prev);
+        prev = in;
+        hp = tight;
+
+        // 2. Dual-stage asymmetric tube overdrive (even + odd harmonics)
+        float pre = std::tanh(tight * (1.2f + drive * 0.42f));
+        float asym = pre + 0.16f * pre * pre - 0.04f;
+        float dist = std::tanh(asym * (1.4f + drive * 0.15f));
+
+        // 3. 4x12 speaker cabinet low-pass (removes fizz above ~3.8 kHz)
+        float maxCut = 2100.0f + (tone * 2100.0f);
+        float cutoff = pm ? std::min(1250.0f, maxCut * 0.44f) : maxCut;
+        float a = std::min(0.88f, (6.283185f * cutoff) / sampleRate_);
+        lp1 += a * (dist - lp1);
+        lp2 += a * (lp1 - lp2);
+
+        // 4. Mid-presence crunch bite around ~1.3 kHz
+        float aMid = std::min(0.80f, (6.283185f * 1300.0f) / sampleRate_);
+        mp += aMid * (lp2 - mp);
+        float body = mp * 0.55f + (lp2 - mp) * (pm ? 0.65f : 1.05f);
+        return std::tanh(body * 1.15f);
+    }
 
     static int midiToSampleIndex(int midi) {
         switch (midi) {

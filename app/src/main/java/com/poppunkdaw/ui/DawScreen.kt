@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -29,9 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.poppunkdaw.audio.NativeBridge
-import com.poppunkdaw.state.DawTab
-import com.poppunkdaw.state.DawViewModel
-import com.poppunkdaw.state.ROLL_NOTES
+import com.poppunkdaw.state.*
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -77,7 +76,7 @@ fun DawScreen(vm: DawViewModel) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("PopPunk", color = AccentCyan, fontWeight = FontWeight.Black, fontSize = 14.sp)
                 TopTabChip("TIMELINE", tab == DawTab.TRACKS, AccentPink) { vm.setTab(DawTab.TRACKS) }
-                TopTabChip("PIANO ROLL", tab == DawTab.PIANO_ROLL, AccentLime) { vm.setTab(DawTab.PIANO_ROLL) }
+                TopTabChip("CHORD / ROLL", tab == DawTab.PIANO_ROLL, AccentLime) { vm.setTab(DawTab.PIANO_ROLL) }
                 TopTabChip("DRUMS", tab == DawTab.DRUMS, AccentCyan) { vm.setTab(DawTab.DRUMS) }
                 TopTabChip("FILES", tab == DawTab.FILES, AccentAmb) { vm.refreshMyFiles(context); vm.setTab(DawTab.FILES) }
             }
@@ -107,7 +106,7 @@ fun DawScreen(vm: DawViewModel) {
             if (showFx) FxRackPanel(vm)
         }
 
-        // 3. OPTIONAL DOCKED POWER CHORD KEYS (Honeydew style)
+        // 3. OPTIONAL DOCKED POWER CHORD KEYS
         if (showKeys) DockedChordKeys()
 
         // 4. BOTTOM TRANSPORT BAR
@@ -148,6 +147,7 @@ fun DawScreen(vm: DawViewModel) {
 @Composable
 private fun TimelinePanel(vm: DawViewModel, curBar: Int, curStep: Int, playing: Boolean) {
     val blocks by vm.songBlocks.collectAsState()
+    val barChords by vm.barChords.collectAsState()
     val solo by vm.soloTrack.collectAsState()
     val drumV by vm.drumVol.collectAsState()
     val gtrV by vm.guitarVol.collectAsState()
@@ -165,7 +165,6 @@ private fun TimelinePanel(vm: DawViewModel, curBar: Int, curStep: Int, playing: 
     val labels = listOf("1:INT", "2:V1", "3:V2", "4:PRE", "5:CH1", "6:CH2", "7:BRK", "8:OUT")
 
     Column(modifier = Modifier.fillMaxSize().padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        // Clip Copy / Paste / Delete / Clear Action Bar (FL Mobile / Honeydew style)
         if (selectedBar >= 0) {
             Row(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp)).background(Color(0xFF2D333B)).padding(horizontal = 8.dp, vertical = 4.dp),
@@ -181,7 +180,6 @@ private fun TimelinePanel(vm: DawViewModel, curBar: Int, curStep: Int, playing: 
             }
         }
 
-        // Bar ruler header (tap a bar number to open Copy/Paste/Clear menu)
         Row(modifier = Modifier.fillMaxWidth()) {
             Text("TRACK / MIXER", color = TextDim, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(175.dp))
             for (b in 0..7) {
@@ -200,7 +198,6 @@ private fun TimelinePanel(vm: DawViewModel, curBar: Int, curStep: Int, playing: 
             }
         }
 
-        // Tracks + Blocks with moving vertical white playhead
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 for (tr in 0..3) {
@@ -241,14 +238,22 @@ private fun TimelinePanel(vm: DawViewModel, curBar: Int, curStep: Int, playing: 
                             for (bar in 0..7) {
                                 val on = blocks[tr][bar]
                                 val isCur = playing && bar == curBar
+                                val chordName = midiToChordName(barChords.getOrElse(bar % 4) { 48 })
                                 Box(
                                     modifier = Modifier.weight(1f).fillMaxHeight()
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(if (on) colors[tr].copy(alpha = if (isCur) 0.92f else 0.55f) else Color(0xFF15181C))
+                                        .background(if (on) colors[tr].copy(alpha = if (isCur) 0.92f else 0.58f) else Color(0xFF15181C))
                                         .clickable { vm.toggleSongBlock(tr, bar) },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (on) Text("≡", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
+                                    if (on) {
+                                        Text(
+                                            if (tr == 1 || tr == 2) chordName else "≡",
+                                            color = Color.White.copy(alpha = 0.92f),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Black
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -256,7 +261,6 @@ private fun TimelinePanel(vm: DawViewModel, curBar: Int, curStep: Int, playing: 
                 }
             }
 
-            // Honeydew-style vertical white playhead sweeping across the 8 bars
             if (playing) {
                 Canvas(modifier = Modifier.fillMaxSize().padding(start = 175.dp, end = 2.dp)) {
                     val progress = ((curBar * 16) + curStep) / (8f * 16f)
@@ -306,19 +310,63 @@ private fun ThinFlBar(label: String, value: Float, color: Color, bipolar: Boolea
 private fun PianoRollPanel(vm: DawViewModel, curBar: Int, curStep: Int, playing: Boolean) {
     val roll by vm.roll.collectAsState()
     val pmMode by vm.pmDrawMode.collectAsState()
+    val barChords by vm.barChords.collectAsState()
+    val activePreset by vm.activeChordPreset.collectAsState()
+    val strumStyle by vm.strumStyle.collectAsState()
     val activeIdx = ((curBar % 4) * 8) + (curStep / 2)
 
-    Column(modifier = Modifier.fillMaxSize().padding(6.dp)) {
-        Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Draw:", color = TextDim, fontSize = 10.sp)
+    Column(modifier = Modifier.fillMaxSize().padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // 1. ONE-TAP POP PUNK PROGRESSION PRESETS + STRUM STYLE
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Preset:", color = TextDim, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            CHORD_PRESETS.forEachIndexed { idx, (name, _) ->
+                SmallBtn(name, if (activePreset == idx) AccentPink else PanelEdge, Color.White) { vm.applyChordPreset(idx) }
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Strum:", color = TextDim, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            StrumStyle.entries.forEach { st ->
+                SmallBtn(st.label, if (strumStyle == st) AccentCyan else PanelEdge, if (strumStyle == st) BgDark else TextMain) { vm.setStrumStyle(st) }
+            }
+        }
+
+        // 2. BIG 4-BAR CHORD PAD (Tap to change chord instantly — fills all 8 steps!)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (b in 0..3) {
+                val isCurBar = playing && (curBar % 4) == b
+                Box(
+                    modifier = Modifier.weight(1f).height(32.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (isCurBar) AccentLime else Color(0xFF2D333B))
+                        .clickable { vm.cycleBarChord(b) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Bar ${b + 1}: ${midiToChordName(barChords[b])}",
+                        color = if (isCurBar) BgDark else TextMain,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        // 3. Draw mode row
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Edit Grid:", color = TextDim, fontSize = 9.sp)
             SmallBtn("OPEN", if (!pmMode) AccentPink else PanelEdge, Color.White) { if (pmMode) vm.togglePmDraw() }
             SmallBtn("PALM MUTE", if (pmMode) AccentAmb else PanelEdge, if (pmMode) BgDark else TextMain) { if (!pmMode) vm.togglePmDraw() }
             Spacer(modifier = Modifier.weight(1f))
             SmallBtn("Clear", PanelEdge, TextMain) { vm.clearRoll() }
         }
+
+        // 4. Piano Roll Grid
         Column(modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             ROLL_NOTES.forEach { (name, midi) ->
-                Row(modifier = Modifier.fillMaxWidth().height(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(modifier = Modifier.fillMaxWidth().height(23.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(modifier = Modifier.width(34.dp).fillMaxHeight().background(Color(0xFF2D333B)), contentAlignment = Alignment.Center) {
                         Text(name, color = TextMain, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                     }
@@ -330,8 +378,8 @@ private fun PianoRollPanel(vm: DawViewModel, curBar: Int, curStep: Int, playing:
                             val bg = when {
                                 hit && cell.palmMute -> AccentAmb
                                 hit -> AccentLime
-                                head -> Color(0xFF334155)
-                                (s / 8) % 2 == 0 -> Color(0xFF22262C)
+                                head -> Color(0xFF475569)
+                                (s / 8) % 2 == 0 -> Color(0xFF252A31)
                                 else -> Color(0xFF1A1D21)
                             }
                             Box(modifier = Modifier.weight(1f).fillMaxHeight().background(bg).clickable { vm.toggleRollCell(s, midi) })
@@ -404,7 +452,6 @@ private fun MyFilesPanel(vm: DawViewModel) {
             }
         }
 
-        // Current Drum Slot Assignments
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("Kick", "Snare", "Hat", "Crash").forEachIndexed { ch, label ->
                 Row(
@@ -471,7 +518,6 @@ private fun SettingsExportDialog(vm: DawViewModel) {
                 SmallBtn("✕", PanelEdge, TextMain) { vm.toggleSettings() }
             }
 
-            // Honeydew 0.5.6 Sound Mode
             Text("Android Sound Mode (Honeydew-style)", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SmallBtn("Stable (Default)", if (!lowLatency) AccentLime else PanelEdge, if (!lowLatency) BgDark else TextMain) { vm.setLowLatency(false) }
@@ -485,7 +531,6 @@ private fun SettingsExportDialog(vm: DawViewModel) {
 
             HorizontalDivider(color = PanelEdge)
 
-            // Offline WAV Export
             Text("Export Lagu ke WAV (Background Thread + 2s tail cutoff)", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SmallBtn("44.1 kHz", if (exportSr == 44100) AccentCyan else PanelEdge, if (exportSr == 44100) BgDark else TextMain) { vm.setExportSampleRate(44100) }

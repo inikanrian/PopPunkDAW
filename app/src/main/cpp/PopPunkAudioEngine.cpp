@@ -33,7 +33,6 @@ bool PopPunkAudioEngine::start() {
         opened = tryOpen(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared)
               || tryOpen(oboe::PerformanceMode::None, oboe::SharingMode::Shared);
     } else {
-        // Stable mode (default like Honeydew 0.5.6): fewer crackles, lower CPU, screen-recorder friendly
         opened = tryOpen(oboe::PerformanceMode::None, oboe::SharingMode::Shared)
               || tryOpen(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared);
     }
@@ -98,12 +97,12 @@ oboe::DataCallbackResult PopPunkAudioEngine::onAudioReady(oboe::AudioStream*, vo
     float mV = masterVol_.load(), dV = drumVol_.load(), gV = guitarVol_.load(), bV = bassVol_.load();
     float dP = drumPan_.load(), gP = guitarPan_.load(), bP = bassPan_.load();
     float dL = std::min(1.f, 1.f - dP), dR = std::min(1.f, 1.f + dP);
-    float gL = std::min(1.f, 1.f - gP), gR = std::min(1.f, 1.f + gP);
+    float gPanL = std::min(1.f, 1.f - gP), gPanR = std::min(1.f, 1.f + gP);
     float bL = std::min(1.f, 1.f - bP), bR = std::min(1.f, 1.f + bP);
     float revMix = reverbMix_.load();
     bool dly = delayOn_.load();
     size_t tapOffset = dly ? 11000 : 4200;
-    int sleepLimit = std::max(4800, currentSr_.load() * 3 / 2); // ~1.5s silent -> sleep FX
+    int sleepLimit = std::max(4800, currentSr_.load() * 3 / 2);
 
     for (int32_t i = 0; i < frames; ++i) {
         float d = 0.f;
@@ -129,23 +128,29 @@ oboe::DataCallbackResult PopPunkAudioEngine::onAudioReady(oboe::AudioStream*, vo
         }
 
         float dS = (p && allowD) ? (d * dV) : 0.f;
-        float gS = allowG ? (guitar_.nextGuitarSample() * gV) : 0.f;
+        float gRawL = 0.f, gRawR = 0.f;
+        if (allowG) {
+            guitar_.nextGuitarStereo(gRawL, gRawR);
+            gRawL *= gV;
+            gRawR *= gV;
+        }
         float bS = allowB ? (guitar_.nextBassSample() * bV) : 0.f;
 
-        float dryEnergy = std::fabs(dS) + std::fabs(gS) + std::fabs(bS);
+        float gMono = 0.5f * (gRawL + gRawR);
+        float dryEnergy = std::fabs(dS) + std::fabs(gMono) + std::fabs(bS);
         float rev = 0.f;
         if (p || dryEnergy > 1e-4f || delaySleepFrames_ < sleepLimit) {
             size_t readIdx = (delayIdx_ + delayBuf_.size() - tapOffset) % delayBuf_.size();
             float wet = delayBuf_[readIdx];
-            delayBuf_[delayIdx_] = std::tanh((gS * 0.65f + dS * 0.25f) + wet * (dly ? 0.42f : 0.22f));
+            delayBuf_[delayIdx_] = std::tanh((gMono * 0.65f + dS * 0.25f) + wet * (dly ? 0.42f : 0.22f));
             delayIdx_ = (delayIdx_ + 1) % delayBuf_.size();
-            rev = wet * (dly ? (revMix + 0.18f) : revMix);
+            rev = wet * (dly ? (revMix + 0.16f) : revMix);
             if (dryEnergy < 1e-4f && std::fabs(wet) < 1e-4f && !p) delaySleepFrames_++;
             else delaySleepFrames_ = 0;
         }
 
-        float mixL = (dS * dL + gS * gL + bS * bL + rev) * mV;
-        float mixR = (dS * dR + gS * gR + bS * bR + rev) * mV;
+        float mixL = (dS * dL + gRawL * gPanL + bS * bL + rev) * mV;
+        float mixR = (dS * dR + gRawR * gPanR + bS * bR + rev) * mV;
         out[i * 2]     = std::tanh(mixL);
         out[i * 2 + 1] = std::tanh(mixR);
     }
@@ -169,9 +174,8 @@ bool PopPunkAudioEngine::renderSongToWav(const char* outPath, int sampleRate) {
     int sr = (sampleRate == 44100 || sampleRate == 48000) ? sampleRate : 48000;
     float bpm = drums_.getBpm();
     int songFrames = static_cast<int>((static_cast<double>(sr) * 60.0 / bpm) * 4.0 * kSongBars);
-    int tailMaxFrames = sr * 2; // 2s silent tail cutoff like Honeydew
+    int tailMaxFrames = sr * 2;
 
-    // Offline clones so live playback isn't disturbed
     DrumSequencer offDrums;
     drums_.copyPatternAndSamplesTo(offDrums);
     offDrums.setSampleRate(static_cast<float>(sr));
@@ -190,7 +194,7 @@ bool PopPunkAudioEngine::renderSongToWav(const char* outPath, int sampleRate) {
     float mV = masterVol_.load(), dV = drumVol_.load(), gV = guitarVol_.load(), bV = bassVol_.load();
     float dP = drumPan_.load(), gP = guitarPan_.load(), bP = bassPan_.load();
     float dL = std::min(1.f, 1.f - dP), dR = std::min(1.f, 1.f + dP);
-    float gL = std::min(1.f, 1.f - gP), gR = std::min(1.f, 1.f + gP);
+    float gPanL = std::min(1.f, 1.f - gP), gPanR = std::min(1.f, 1.f + gP);
     float bL = std::min(1.f, 1.f - bP), bR = std::min(1.f, 1.f + bP);
     float revMix = reverbMix_.load();
     bool dly = delayOn_.load();
@@ -198,12 +202,10 @@ bool PopPunkAudioEngine::renderSongToWav(const char* outPath, int sampleRate) {
 
     FILE* f = std::fopen(outPath, "wb");
     if (!f) return false;
-    // Placeholder 44-byte WAV header
     uint8_t header[44] = {};
     std::fwrite(header, 1, 44, f);
 
-    int totalWritten = 0;
-    int silentTail = 0;
+    int totalWritten = 0, silentTail = 0;
     int maxFrames = songFrames + tailMaxFrames;
     std::vector<int16_t> chunk(1024 * 2);
     size_t chunkPos = 0;
@@ -237,18 +239,20 @@ bool PopPunkAudioEngine::renderSongToWav(const char* outPath, int sampleRate) {
             }
         }
         float dS = inSong ? (d * dV) : 0.f;
-        float gS = offGuitar.nextGuitarSample() * gV;
+        float gRawL = 0.f, gRawR = 0.f;
+        offGuitar.nextGuitarStereo(gRawL, gRawR);
+        gRawL *= gV; gRawR *= gV;
         float bS = offGuitar.nextBassSample() * bV;
+        float gMono = 0.5f * (gRawL + gRawR);
 
         size_t readIdx = (offDelayIdx + offDelay.size() - tapOffset) % offDelay.size();
         float wet = offDelay[readIdx];
-        offDelay[offDelayIdx] = std::tanh((gS * 0.65f + dS * 0.25f) + wet * (dly ? 0.42f : 0.22f));
+        offDelay[offDelayIdx] = std::tanh((gMono * 0.65f + dS * 0.25f) + wet * (dly ? 0.42f : 0.22f));
         offDelayIdx = (offDelayIdx + 1) % offDelay.size();
-        float rev = wet * (dly ? (revMix + 0.18f) : revMix);
+        float rev = wet * (dly ? (revMix + 0.16f) : revMix);
 
-        float mixL = std::clamp(std::tanh((dS * dL + gS * gL + bS * bL + rev) * mV), -1.f, 1.f);
-        float mixR = std::clamp(std::tanh((dS * dR + gS * gR + bS * bR + rev) * mV), -1.f, 1.f);
-
+        float mixL = std::clamp(std::tanh((dS * dL + gRawL * gPanL + bS * bL + rev) * mV), -1.f, 1.f);
+        float mixR = std::clamp(std::tanh((dS * dR + gRawR * gPanR + bS * bR + rev) * mV), -1.f, 1.f);
         chunk[chunkPos++] = static_cast<int16_t>(mixL * 32767.f);
         chunk[chunkPos++] = static_cast<int16_t>(mixR * 32767.f);
         totalWritten++;
@@ -257,13 +261,10 @@ bool PopPunkAudioEngine::renderSongToWav(const char* outPath, int sampleRate) {
             std::fwrite(chunk.data(), sizeof(int16_t), chunkPos, f);
             chunkPos = 0;
         }
-        if ((i & 4095) == 0) {
-            exportProgress_.store(std::clamp((i * 100) / maxFrames, 1, 99));
-        }
+        if ((i & 4095) == 0) exportProgress_.store(std::clamp((i * 100) / maxFrames, 1, 99));
         if (!inSong) {
             if (std::fabs(mixL) < 1e-4f && std::fabs(mixR) < 1e-4f) {
-                silentTail++;
-                if (silentTail > sr / 4) break; // early stop once tail is quiet
+                if (++silentTail > sr / 4) break;
             } else silentTail = 0;
         }
     }
@@ -275,8 +276,8 @@ bool PopPunkAudioEngine::renderSongToWav(const char* outPath, int sampleRate) {
     writeLe32(f, 36u + dataBytes);
     std::fwrite("WAVEfmt ", 1, 8, f);
     writeLe32(f, 16u);
-    writeLe16(f, 1u); // PCM
-    writeLe16(f, 2u); // Stereo
+    writeLe16(f, 1u);
+    writeLe16(f, 2u);
     writeLe32(f, static_cast<uint32_t>(sr));
     writeLe32(f, static_cast<uint32_t>(sr) * 4u);
     writeLe16(f, 4u);
