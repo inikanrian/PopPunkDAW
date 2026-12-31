@@ -37,6 +37,9 @@ JNIEXPORT jboolean JNICALL Java_com_poppunkdaw_audio_NativeBridge_loadCustomDrum
 }
 JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_clearCustomDrumSample(JNIEnv*, jobject, jint ch) { g.clearCustomDrumSample(ch); }
 JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_setSongBlock(JNIEnv*, jobject, jint tr, jint bar, jboolean on) { g.setSongBlock(tr, bar, on); }
+JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_setPolyNote(JNIEnv*, jobject, jint step, jint midi, jint len, jboolean pm) { g.setPolyNote(step, midi, len, pm); }
+JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_clearPolyRoll(JNIEnv*, jobject) { g.clearPolyRoll(); }
+JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_triggerPolyNote(JNIEnv*, jobject, jint midi, jboolean pm, jint lenSteps) { g.triggerPolyNote(midi, pm, lenSteps); }
 JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_setRollStep(JNIEnv*, jobject, jint s, jint midi, jboolean pm) { g.setRollStep(s, midi, pm); }
 JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_triggerPowerChord(JNIEnv*, jobject, jint m, jboolean pm) { g.triggerPowerChord(m, pm); }
 JNIEXPORT void JNICALL Java_com_poppunkdaw_audio_NativeBridge_releasePowerChord(JNIEnv*, jobject) { g.releasePowerChord(); }

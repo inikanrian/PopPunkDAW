@@ -29,6 +29,9 @@ object NativeBridge {
     external fun loadCustomDrumSample(channel: Int, path: String): Boolean
     external fun clearCustomDrumSample(channel: Int)
     external fun setSongBlock(track: Int, bar: Int, enabled: Boolean)
+    external fun setPolyNote(step: Int, midi: Int, length: Int, palmMute: Boolean)
+    external fun clearPolyRoll()
+    external fun triggerPolyNote(midi: Int, palmMute: Boolean, lengthSteps: Int)
     external fun setRollStep(step: Int, midiNote: Int, palmMute: Boolean)
     external fun triggerPowerChord(midiNote: Int, palmMute: Boolean)
     external fun releasePowerChord()

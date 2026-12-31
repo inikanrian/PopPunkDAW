@@ -81,7 +81,10 @@ void PopPunkAudioEngine::onErrorAfterClose(oboe::AudioStream*, oboe::Result erro
 void PopPunkAudioEngine::setPlaying(bool p) {
     if (p && !playing_.load()) {
         drums_.reset();
+        guitar_.releaseAll();
         delaySleepFrames_ = 0;
+    } else if (!p) {
+        guitar_.releaseAll();
     }
     playing_.store(p);
 }
@@ -102,7 +105,9 @@ oboe::DataCallbackResult PopPunkAudioEngine::onAudioReady(oboe::AudioStream*, vo
     float revMix = reverbMix_.load();
     bool dly = delayOn_.load();
     size_t tapOffset = dly ? 11000 : 4200;
-    int sleepLimit = std::max(4800, currentSr_.load() * 3 / 2);
+    float sr = currentSr_.load() > 0 ? static_cast<float>(currentSr_.load()) : 48000.f;
+    int sleepLimit = std::max(4800, static_cast<int>(sr) * 3 / 2);
+    int step8Samples = static_cast<int>((sr * 60.0f) / (drums_.getBpm() * 2.0f));
 
     for (int32_t i = 0; i < frames; ++i) {
         float d = 0.f;
@@ -118,10 +123,21 @@ oboe::DataCallbackResult PopPunkAudioEngine::onAudioReady(oboe::AudioStream*, vo
                 int s16 = drums_.getCurrentStep();
                 if (s16 % 2 == 0) {
                     int rIdx = ((bar % 4) * 8) + (s16 / 2);
-                    int midi = rollMidi_[rIdx].load();
-                    if (midi > 0) {
-                        if (blockG && allowG) guitar_.noteOn(midi, rollPm_[rIdx].load());
-                        if (blockB && allowB) guitar_.bassNoteOn(midi);
+                    int lowestMidi = 0;
+                    // Fire ALL vertically stacked notes in this column!
+                    for (int n = 0; n < kRollNotes; ++n) {
+                        uint8_t len = polyLen_[n][rIdx].load();
+                        if (len > 0) {
+                            int midi = kBaseMidi + n;
+                            if (lowestMidi == 0) lowestMidi = midi;
+                            if (blockG && allowG) {
+                                guitar_.triggerNote(midi, polyPm_[n][rIdx].load(), step8Samples * len);
+                            }
+                        }
+                    }
+                    // Bass automatically locks onto the lowest root note of the chord!
+                    if (lowestMidi > 0 && blockB && allowB) {
+                        guitar_.bassNoteOn(lowestMidi);
                     }
                 }
             }
@@ -175,6 +191,7 @@ bool PopPunkAudioEngine::renderSongToWav(const char* outPath, int sampleRate) {
     float bpm = drums_.getBpm();
     int songFrames = static_cast<int>((static_cast<double>(sr) * 60.0 / bpm) * 4.0 * kSongBars);
     int tailMaxFrames = sr * 2;
+    int step8Samples = static_cast<int>((static_cast<float>(sr) * 60.0f) / (bpm * 2.0f));
 
     DrumSequencer offDrums;
     drums_.copyPatternAndSamplesTo(offDrums);
@@ -230,11 +247,16 @@ bool PopPunkAudioEngine::renderSongToWav(const char* outPath, int sampleRate) {
                 int s16 = offDrums.getCurrentStep();
                 if (s16 % 2 == 0) {
                     int rIdx = ((bar % 4) * 8) + (s16 / 2);
-                    int midi = rollMidi_[rIdx].load();
-                    if (midi > 0) {
-                        if (blockG) offGuitar.noteOn(midi, rollPm_[rIdx].load());
-                        if (blockB) offGuitar.bassNoteOn(midi);
+                    int lowestMidi = 0;
+                    for (int n = 0; n < kRollNotes; ++n) {
+                        uint8_t len = polyLen_[n][rIdx].load();
+                        if (len > 0) {
+                            int midi = kBaseMidi + n;
+                            if (lowestMidi == 0) lowestMidi = midi;
+                            if (blockG) offGuitar.triggerNote(midi, polyPm_[n][rIdx].load(), step8Samples * len);
+                        }
                     }
+                    if (lowestMidi > 0 && blockB) offGuitar.bassNoteOn(lowestMidi);
                 }
             }
         }
