@@ -7,88 +7,167 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-val CHORD_OPTIONS = listOf(
-    "C5" to 48, "D5" to 50, "E5" to 40, "F5" to 41,
-    "G5" to 43, "A5" to 45, "B5" to 47, "C#5" to 49, "OFF" to 0
+enum class DawTab { TRACKS, PIANO_ROLL, DRUMS }
+
+val ROLL_NOTES = listOf(
+    "B5" to 47, "A5" to 45, "G5" to 43, "F5" to 41,
+    "E5" to 40, "D5" to 50, "C#5" to 49, "C5" to 48
 )
 
+data class RollCell(val midi: Int = 0, val palmMute: Boolean = false)
+
 class DawViewModel : ViewModel() {
+    private val _tab = MutableStateFlow(DawTab.PIANO_ROLL)
+    val tab = _tab.asStateFlow()
+    private val _showFx = MutableStateFlow(false)
+    val showFx = _showFx.asStateFlow()
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying = _isPlaying.asStateFlow()
     private val _bpm = MutableStateFlow(140f)
     val bpm = _bpm.asStateFlow()
-    private val _palmMute = MutableStateFlow(false)
-    val palmMute = _palmMute.asStateFlow()
-    private val _autoChords = MutableStateFlow(true)
-    val autoChords = _autoChords.asStateFlow()
-    private val _currentStep = MutableStateFlow(0)
-    val currentStep = _currentStep.asStateFlow()
-    private val _currentBar = MutableStateFlow(0)
-    val currentBar = _currentBar.asStateFlow()
+    private val _pmDrawMode = MutableStateFlow(false)
+    val pmDrawMode = _pmDrawMode.asStateFlow()
+    private val _previewOn = MutableStateFlow(true)
+    val previewOn = _previewOn.asStateFlow()
+    private val _curStep = MutableStateFlow(0)
+    val curStep = _curStep.asStateFlow()
+    private val _curBar = MutableStateFlow(0)
+    val curBar = _curBar.asStateFlow()
+    private val _ramMb = MutableStateFlow(0L)
+    val ramMb = _ramMb.asStateFlow()
+
+    // Mixer
+    private val _masterVol = MutableStateFlow(0.85f)
+    val masterVol = _masterVol.asStateFlow()
     private val _drumVol = MutableStateFlow(0.82f)
     val drumVol = _drumVol.asStateFlow()
     private val _guitarVol = MutableStateFlow(0.78f)
     val guitarVol = _guitarVol.asStateFlow()
+    private val _drumPan = MutableStateFlow(0f)
+    val drumPan = _drumPan.asStateFlow()
+    private val _guitarPan = MutableStateFlow(0f)
+    val guitarPan = _guitarPan.asStateFlow()
+    private val _soloTrack = MutableStateFlow<String?>(null)
+    val soloTrack = _soloTrack.asStateFlow()
+
+    // FX
+    private val _guitarDrive = MutableStateFlow(8.5f)
+    val guitarDrive = _guitarDrive.asStateFlow()
+    private val _guitarTone = MutableStateFlow(0.65f)
+    val guitarTone = _guitarTone.asStateFlow()
+
+    // Drums
     private val _drumPreset = MutableStateFlow(0)
     val drumPreset = _drumPreset.asStateFlow()
+    private val _drumGrid = MutableStateFlow(presetGrid(0))
+    val drumGrid = _drumGrid.asStateFlow()
 
-    private val _grid = MutableStateFlow(presetGrid(0))
-    val grid = _grid.asStateFlow()
-    private val _chordSlots = MutableStateFlow(listOf(0, 4, 5, 3))
-    val chordSlots = _chordSlots.asStateFlow()
+    // 32-step Piano Roll (4 bars x 8 eighth-notes)
+    private val _roll = MutableStateFlow(defaultRoll())
+    val roll = _roll.asStateFlow()
+    private val undoStack = ArrayDeque<List<RollCell>>()
 
     init {
         viewModelScope.launch {
+            var tick = 0
             while (true) {
                 if (_isPlaying.value) {
-                    _currentStep.value = NativeBridge.getCurrentStep()
-                    _currentBar.value = NativeBridge.getCurrentBar()
+                    _curStep.value = NativeBridge.getCurrentStep()
+                    _curBar.value = NativeBridge.getCurrentBar()
                 }
+                if (tick % 20 == 0) {
+                    val rt = Runtime.getRuntime()
+                    _ramMb.value = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)
+                }
+                tick++
                 delay(35)
             }
         }
     }
+
+    fun setTab(t: DawTab) { _tab.value = t }
+    fun toggleFx() { _showFx.value = !_showFx.value }
+    fun togglePmDraw() { _pmDrawMode.value = !_pmDrawMode.value }
+    fun togglePreview() { _previewOn.value = !_previewOn.value }
 
     fun togglePlay() {
         val next = !_isPlaying.value
         _isPlaying.value = next
         NativeBridge.setPlaying(next)
     }
+    fun rewind() {
+        NativeBridge.rewind()
+        _curStep.value = 0
+        _curBar.value = 0
+    }
     fun changeBpm(delta: Float) {
         val next = (_bpm.value + delta).coerceIn(80f, 240f)
         _bpm.value = next
         NativeBridge.setBpm(next)
     }
-    fun togglePalmMute() {
-        val next = !_palmMute.value
-        _palmMute.value = next
-        NativeBridge.setPalmMute(next)
+
+    fun setMasterVol(v: Float) { _masterVol.value = v; NativeBridge.setMasterVolume(v) }
+    fun setDrumVol(v: Float) { _drumVol.value = v; NativeBridge.setDrumVolume(v) }
+    fun setGuitarVol(v: Float) { _guitarVol.value = v; NativeBridge.setGuitarVolume(v) }
+    fun setDrumPan(p: Float) { _drumPan.value = p; NativeBridge.setDrumPan(p) }
+    fun setGuitarPan(p: Float) { _guitarPan.value = p; NativeBridge.setGuitarPan(p) }
+    fun setGuitarDrive(d: Float) { _guitarDrive.value = d; NativeBridge.setGuitarDrive(d) }
+    fun setGuitarTone(t: Float) { _guitarTone.value = t; NativeBridge.setGuitarTone(t) }
+
+    fun toggleSolo(id: String) {
+        val next = if (_soloTrack.value == id) null else id
+        _soloTrack.value = next
+        NativeBridge.setDrumMute(next != null && next != "drums")
+        NativeBridge.setGuitarMute(next != null && next != "guitar")
     }
-    fun toggleAutoChords() {
-        val next = !_autoChords.value
-        _autoChords.value = next
-        NativeBridge.setAutoChords(next)
+
+    fun toggleRollCell(step: Int, midi: Int) {
+        val curr = _roll.value.toMutableList()
+        undoStack.addLast(curr.toList())
+        if (undoStack.size > 20) undoStack.removeFirst()
+
+        val pm = _pmDrawMode.value
+        val existing = curr[step]
+        val next = if (existing.midi == midi && existing.palmMute == pm) RollCell(0, false) else RollCell(midi, pm)
+        curr[step] = next
+        _roll.value = curr
+        NativeBridge.setRollStep(step, next.midi, next.palmMute)
+        if (next.midi > 0 && _previewOn.value) {
+            NativeBridge.triggerPowerChord(next.midi, next.palmMute)
+        }
     }
-    fun setDrumVolume(v: Float) { _drumVol.value = v; NativeBridge.setDrumVolume(v) }
-    fun setGuitarVolume(v: Float) { _guitarVol.value = v; NativeBridge.setGuitarVolume(v) }
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        val prev = undoStack.removeLast()
+        _roll.value = prev
+        prev.forEachIndexed { s, c -> NativeBridge.setRollStep(s, c.midi, c.palmMute) }
+    }
+
+    fun clearRoll() {
+        undoStack.addLast(_roll.value.toList())
+        val empty = List(32) { RollCell(0, false) }
+        _roll.value = empty
+        for (s in 0 until 32) NativeBridge.setRollStep(s, 0, false)
+    }
+
     fun selectPreset(id: Int) {
         _drumPreset.value = id
-        _grid.value = presetGrid(id)
+        _drumGrid.value = presetGrid(id)
         NativeBridge.setDrumPreset(id)
     }
-    fun toggleStep(ch: Int, step: Int) {
-        val copy = _grid.value.map { it.toMutableList() }.toMutableList()
+
+    fun toggleDrumStep(ch: Int, step: Int) {
+        val copy = _drumGrid.value.map { it.toMutableList() }.toMutableList()
         val next = !copy[ch][step]
         copy[ch][step] = next
-        _grid.value = copy
+        _drumGrid.value = copy
         NativeBridge.setDrumStep(ch, step, next)
     }
-    fun cycleChordSlot(slot: Int) {
-        val copy = _chordSlots.value.toMutableList()
-        val nextIdx = (copy[slot] + 1) % CHORD_OPTIONS.size
-        copy[slot] = nextIdx
-        _chordSlots.value = copy
-        NativeBridge.setChordSlot(slot, CHORD_OPTIONS[nextIdx].second)
+
+    private fun defaultRoll(): List<RollCell> {
+        val prog = listOf(48, 43, 45, 41) // C5 G5 A5 F5
+        return List(32) { s -> RollCell(prog[s / 8], (s % 8) != 0 && (s % 8) != 4) }
     }
 
     private fun presetGrid(id: Int): List<List<Boolean>> = when (id) {

@@ -79,10 +79,9 @@ public:
         }
         if (!samples_[1].loaded() && sEnv_ > 0.001f) {
             sPh_ += 185.f / sampleRate_;
-            float body = std::sin(sPh_ * 6.283185f) * 0.35f;
             float n = noise();
             sHp_ = n - sPrev_ + 0.72f * sHp_; sPrev_ = n;
-            m += (body + sHp_ * 0.65f) * sEnv_ * 0.68f;
+            m += (std::sin(sPh_ * 6.283185f) * 0.35f + sHp_ * 0.65f) * sEnv_ * 0.68f;
             sEnv_ *= 0.9986f;
         }
         if (!samples_[2].loaded() && hEnv_ > 0.001f) {
