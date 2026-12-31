@@ -11,17 +11,25 @@ object NativeBridge {
     external fun setMasterVolume(volume: Float)
     external fun setDrumVolume(volume: Float)
     external fun setGuitarVolume(volume: Float)
+    external fun setBassVolume(volume: Float)
     external fun setDrumPan(pan: Float)
     external fun setGuitarPan(pan: Float)
-    external fun setDrumMute(mute: Boolean)
-    external fun setGuitarMute(mute: Boolean)
+    external fun setBassPan(pan: Float)
+    external fun setSoloTrack(trackId: Int)
     external fun setGuitarDrive(drive: Float)
     external fun setGuitarTone(tone: Float)
+    external fun setReverbMix(mix: Float)
+    external fun setGateOn(on: Boolean)
+    external fun setBassBoostOn(on: Boolean)
+    external fun setDelayOn(on: Boolean)
     external fun setDrumStep(channel: Int, step: Int, enabled: Boolean)
     external fun setDrumPreset(id: Int)
+    external fun setSongBlock(track: Int, bar: Int, enabled: Boolean)
     external fun setRollStep(step: Int, midiNote: Int, palmMute: Boolean)
     external fun triggerPowerChord(midiNote: Int, palmMute: Boolean)
     external fun releasePowerChord()
     external fun getCurrentStep(): Int
     external fun getCurrentBar(): Int
+    external fun getSampleRate(): Int
+    external fun isStreamRunning(): Boolean
 }

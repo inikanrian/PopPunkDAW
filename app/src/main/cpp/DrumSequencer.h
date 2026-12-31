@@ -10,6 +10,7 @@ class DrumSequencer {
 public:
     static constexpr int kSteps = 16;
     static constexpr int kChannels = 4;
+    static constexpr int kSongBars = 8;
 
     DrumSequencer() { loadPreset(0); }
     void setSampleRate(float sr) { sampleRate_ = sr > 0.f ? sr : 48000.f; }
@@ -48,18 +49,19 @@ public:
                 pattern_[c][i].store(presets[p][c][i]);
     }
 
-    bool advance(float& outSample) {
+    bool advance(bool playDrums, bool playRideCrash, float& outSample) {
         bool triggered = false;
         double sp16 = (sampleRate_ * 60.0) / (bpm_.load() * 4.0);
         if (counter_ == 0.0) {
-            trig(step_.load());
+            if (playDrums) trig(step_.load(), playRideCrash);
             triggered = true;
         }
-        if (++counter_ >= sp16) {
+        counter_ += 1.0;
+        if (counter_ >= sp16) {
             counter_ -= sp16;
             int nextStep = (step_.load() + 1) % 16;
             step_.store(nextStep);
-            if (nextStep == 0) bar_.store((bar_.load() + 1) % 4);
+            if (nextStep == 0) bar_.store((bar_.load() + 1) % kSongBars);
         }
 
         float m = 0.f;
@@ -112,8 +114,9 @@ private:
     std::array<WavSample, 4> samples_{};
     std::array<size_t, 4> playPos_{9999999, 9999999, 9999999, 9999999};
 
-    void trig(int s) {
+    void trig(int s, bool playCrash) {
         for (int c = 0; c < 4; ++c) {
+            if (c == 3 && !playCrash) continue;
             if (pattern_[c][s].load()) {
                 playPos_[c] = 0;
                 if (c == 0) { kEnv_ = 1.f; kPh_ = 0.f; }
