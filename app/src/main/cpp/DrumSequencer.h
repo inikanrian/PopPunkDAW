@@ -24,12 +24,7 @@ public:
         samples_[2] = loadWavFromAssets(mgr, "samples/drums/hat.wav");
         samples_[3] = loadWavFromAssets(mgr, "samples/drums/crash.wav");
     }
-    void reset() {
-        counter_ = 0.0;
-        stepDue_ = true;
-        step_.store(0);
-        bar_.store(0);
-    }
+    void reset() { counter_ = 0.0; stepDue_ = true; step_.store(0); bar_.store(0); }
     int getCurrentStep() const { return step_.load(); }
     int getCurrentBar() const { return bar_.load(); }
 
@@ -57,13 +52,11 @@ public:
     bool advance(bool playDrums, bool playRideCrash, float& outSample) {
         bool triggered = false;
         double sp16 = (sampleRate_ * 60.0) / (bpm_.load() * 4.0);
-
         if (stepDue_) {
             stepDue_ = false;
             if (playDrums) trig(step_.load(), playRideCrash);
             triggered = true;
         }
-
         counter_ += 1.0;
         if (counter_ >= sp16) {
             counter_ -= sp16;
