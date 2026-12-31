@@ -24,7 +24,12 @@ public:
         samples_[2] = loadWavFromAssets(mgr, "samples/drums/hat.wav");
         samples_[3] = loadWavFromAssets(mgr, "samples/drums/crash.wav");
     }
-    void reset() { counter_ = 0.0; step_.store(0); bar_.store(0); }
+    void reset() {
+        counter_ = 0.0;
+        stepDue_ = true;
+        step_.store(0);
+        bar_.store(0);
+    }
     int getCurrentStep() const { return step_.load(); }
     int getCurrentBar() const { return bar_.load(); }
 
@@ -52,16 +57,20 @@ public:
     bool advance(bool playDrums, bool playRideCrash, float& outSample) {
         bool triggered = false;
         double sp16 = (sampleRate_ * 60.0) / (bpm_.load() * 4.0);
-        if (counter_ == 0.0) {
+
+        if (stepDue_) {
+            stepDue_ = false;
             if (playDrums) trig(step_.load(), playRideCrash);
             triggered = true;
         }
+
         counter_ += 1.0;
         if (counter_ >= sp16) {
             counter_ -= sp16;
             int nextStep = (step_.load() + 1) % 16;
             step_.store(nextStep);
             if (nextStep == 0) bar_.store((bar_.load() + 1) % kSongBars);
+            stepDue_ = true;
         }
 
         float m = 0.f;
@@ -76,26 +85,26 @@ public:
         }
         if (!samples_[0].loaded() && kEnv_ > 0.001f) {
             kPh_ += (52.f + kEnv_ * 145.f) / sampleRate_;
-            m += (std::sin(kPh_ * 6.283185f) + noise() * kEnv_ * kEnv_ * 0.2f) * kEnv_ * 0.82f;
+            m += (std::sin(kPh_ * 6.283185f) + noise() * kEnv_ * kEnv_ * 0.2f) * kEnv_ * 0.88f;
             kEnv_ *= 0.9989f;
         }
         if (!samples_[1].loaded() && sEnv_ > 0.001f) {
             sPh_ += 185.f / sampleRate_;
             float n = noise();
             sHp_ = n - sPrev_ + 0.72f * sHp_; sPrev_ = n;
-            m += (std::sin(sPh_ * 6.283185f) * 0.35f + sHp_ * 0.65f) * sEnv_ * 0.68f;
+            m += (std::sin(sPh_ * 6.283185f) * 0.35f + sHp_ * 0.65f) * sEnv_ * 0.74f;
             sEnv_ *= 0.9986f;
         }
         if (!samples_[2].loaded() && hEnv_ > 0.001f) {
             float n = noise();
             hHp_ = n - hPrev_ + 0.88f * hHp_; hPrev_ = n;
-            m += hHp_ * hEnv_ * 0.24f;
+            m += hHp_ * hEnv_ * 0.26f;
             hEnv_ *= 0.9968f;
         }
         if (!samples_[3].loaded() && cEnv_ > 0.001f) {
             float n = noise();
             cHp_ = n - cPrev_ + 0.82f * cHp_; cPrev_ = n;
-            m += cHp_ * cEnv_ * 0.30f;
+            m += cHp_ * cEnv_ * 0.32f;
             cEnv_ *= 0.99972f;
         }
         outSample = m;
@@ -109,6 +118,7 @@ private:
     std::atomic<float> bpm_{140.f};
     std::atomic<int> step_{0}, bar_{0};
     double counter_ = 0.0;
+    bool stepDue_ = true;
     uint32_t ns_ = 0x12345678u;
     std::array<std::array<std::atomic<bool>, kSteps>, kChannels> pattern_{};
     std::array<WavSample, 4> samples_{};
